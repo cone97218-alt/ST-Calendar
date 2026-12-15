@@ -1,7 +1,7 @@
-// ST-Calendar Bundle | build dcbaf793 | 2026-12-15T23:26:48.628Z
+// ST-Calendar Bundle | build 898df86a | 2026-12-15T23:28:06.980Z
 (function () {
   'use strict';
-  const BUILD_HASH = 'dcbaf793';
+  const BUILD_HASH = '898df86a';
 
 // === src/constants.js ===
 // ST-Calendar 常量与配置键
@@ -2380,8 +2380,16 @@ function createCalendarStore() {
     });
   }
 
+const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
+
   async function loadGlobal() {
-    const saved = await idbGet(STORE_KEY_GLOBAL);
+    let saved = await idbGet(STORE_KEY_GLOBAL);
+    if (!saved) {
+      try {
+        const raw = host.localStorage?.getItem(LS_GLOBAL_FALLBACK_KEY);
+        if (raw) saved = JSON.parse(raw);
+      } catch {}
+    }
     if (saved && typeof saved === 'object') {
       const def = defaultGlobalState();
       globalState = {
@@ -2434,7 +2442,11 @@ function createCalendarStore() {
   }
 
   async function saveGlobal() {
-    await idbSet(STORE_KEY_GLOBAL, deepClone(globalState));
+    const snapshot = deepClone(globalState);
+    try {
+      host.localStorage?.setItem(LS_GLOBAL_FALLBACK_KEY, JSON.stringify(snapshot));
+    } catch {}
+    await idbSet(STORE_KEY_GLOBAL, snapshot);
     emit();
   }
 
@@ -5921,8 +5933,8 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     }
   }, { signal: rootAbort.signal });
 
-  // 下拉选择与勾选变化：切到「自定义 API」立即展开，切走立即折叠
-  root.addEventListener('change', e => {
+  // 下拉选择与勾选变化：切到「自定义 API」立即展开，所有设置开关/下拉即时持久化防丢失
+  root.addEventListener('change', async e => {
     const fIdx = e.target.getAttribute('data-ai-festival-idx');
     if (fIdx != null && ui.aiFestivals[Number(fIdx)]) {
       ui.aiFestivals[Number(fIdx)].selected = Boolean(e.target.checked);
@@ -5938,14 +5950,66 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       ui.aiPlanWeathers[Number(wIdx)].selected = Boolean(e.target.checked);
       return;
     }
-    if (e.target.id === 'stc-ai-channel') {
+    const id = e.target.id;
+    if (id === 'stc-ai-channel') {
       ui.selectedChannelKey = e.target.value;
+      if (e.target.value !== '__custom__') {
+        store.updateAiConfig({ channelKey: e.target.value }).catch(() => {});
+      }
       render();
       return;
     }
-    if (e.target.id === 'stc-prompt-select') {
+    if (id === 'stc-prompt-select') {
       ui.aiPromptKey = e.target.value || 'festival';
       render();
+      return;
+    }
+
+    // 即时持久化：上下文自动注入开关与深度/位置（不重绘防跳顶）
+    if (['stc-inj-cal', 'stc-inj-workday', 'stc-inj-weather', 'stc-inj-depth', 'stc-inj-pos'].includes(id)) {
+      const patch = {};
+      if (id === 'stc-inj-cal') patch.injectCalendar = Boolean(e.target.checked);
+      if (id === 'stc-inj-workday') patch.injectWorkday = Boolean(e.target.checked);
+      if (id === 'stc-inj-weather') patch.injectWeather = Boolean(e.target.checked);
+      if (id === 'stc-inj-depth') patch.depth = Math.max(0, Math.min(20, Number(e.target.value ?? 1)));
+      if (id === 'stc-inj-pos') patch.position = Number(e.target.value ?? 1);
+      const saveP = store.updateInjectConfig(patch);
+      injector.syncPrompts();
+      await saveP;
+      return;
+    }
+
+    // 即时持久化：AI 推演携带上下文开关与前文楼层数
+    if (['stc-ctx-wi', 'stc-ctx-bbs', 'stc-ctx-floors'].includes(id)) {
+      const ctxPatch = {};
+      if (id === 'stc-ctx-wi') ctxPatch.includeWorldInfo = Boolean(e.target.checked);
+      if (id === 'stc-ctx-bbs') ctxPatch.includeBaiBaiHistory = Boolean(e.target.checked);
+      if (id === 'stc-ctx-floors') ctxPatch.recentFloors = Math.max(0, Math.min(50, Number(e.target.value ?? 10)));
+      await store.updateAiConfig({ context: ctxPatch });
+      return;
+    }
+
+    // 即时持久化：天气基础开关与文风
+    if (['stc-we-enabled', 'stc-we-solar', 'stc-we-era'].includes(id)) {
+      const wePatch = {};
+      if (id === 'stc-we-enabled') wePatch.enabled = Boolean(e.target.checked);
+      if (id === 'stc-we-solar') wePatch.solarTermsEnabled = Boolean(e.target.checked);
+      if (id === 'stc-we-era') wePatch.worldEra = e.target.value || 'auto';
+      const saveP = store.updateWeatherConfig(wePatch);
+      injector.syncPrompts();
+      await saveP;
+      return;
+    }
+
+    // 即时持久化：作息开关与重合策略
+    if (['stc-w-enabled', 'stc-w-overlap'].includes(id)) {
+      const cur = store.getCurrentCalendar().workdayConfig || defaultWorkdayConfig();
+      const next = { ...cur };
+      if (id === 'stc-w-enabled') next.enabled = Boolean(e.target.checked);
+      if (id === 'stc-w-overlap') next.holidayOverlapStrategy = e.target.value || 'festival_overrides';
+      const saveP = store.updateWorkdayConfig(next);
+      injector.syncPrompts();
+      await saveP;
     }
   }, { signal: rootAbort.signal });
 

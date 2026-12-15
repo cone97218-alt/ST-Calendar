@@ -275,6 +275,22 @@ async function runTests() {
   await new Promise(r => setTimeout(r, 20));
   assert.ok(root.innerHTML.includes('id="stc-custom-api-box"'), '选择「自定义 API」后应立刻展开配置框');
 
+  // 4.5 测试取消勾选「环境天气与节气」不点保存直接关闭再重开，仍持久记住未勾选状态
+  root.dispatch('change', {
+    target: { id: 'stc-inj-weather', checked: false, getAttribute: () => null },
+  });
+  await new Promise(r => setTimeout(r, 25));
+  root.dispatch('click', fakeClick('close-settings'));
+  root.dispatch('click', fakeClick('open-settings'));
+  await new Promise(r => setTimeout(r, 25));
+  assert.ok(root.innerHTML.includes('id="stc-inj-weather" type="checkbox" class="stc-switch" >'), '不点保存关闭后重新打开，取消勾选应持久化保留');
+  assert.equal(prompts.st_calendar_weather?.text, '', '取消天气注入后应实时清空 ST 扩展提示词');
+  // 恢复勾选以免影响后续天气预览断言
+  root.dispatch('change', {
+    target: { id: 'stc-inj-weather', checked: true, getAttribute: () => null },
+  });
+  await new Promise(r => setTimeout(r, 25));
+
   // 5. 切回自动并打开 AI 弹窗，检查「提示词」「作息」「天气」标签页
   root.dispatch('click', fakeClick('close-settings'));
   root.dispatch('click', fakeClick('open-ai'));

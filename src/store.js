@@ -113,8 +113,16 @@ function createCalendarStore() {
     });
   }
 
+const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
+
   async function loadGlobal() {
-    const saved = await idbGet(STORE_KEY_GLOBAL);
+    let saved = await idbGet(STORE_KEY_GLOBAL);
+    if (!saved) {
+      try {
+        const raw = host.localStorage?.getItem(LS_GLOBAL_FALLBACK_KEY);
+        if (raw) saved = JSON.parse(raw);
+      } catch {}
+    }
     if (saved && typeof saved === 'object') {
       const def = defaultGlobalState();
       globalState = {
@@ -167,7 +175,11 @@ function createCalendarStore() {
   }
 
   async function saveGlobal() {
-    await idbSet(STORE_KEY_GLOBAL, deepClone(globalState));
+    const snapshot = deepClone(globalState);
+    try {
+      host.localStorage?.setItem(LS_GLOBAL_FALLBACK_KEY, JSON.stringify(snapshot));
+    } catch {}
+    await idbSet(STORE_KEY_GLOBAL, snapshot);
     emit();
   }
 
