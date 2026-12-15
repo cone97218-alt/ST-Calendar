@@ -1,0 +1,4747 @@
+// ST-Calendar Bundle | build a31f27fe | 2026-12-15T22:08:12.877Z
+(function () {
+  'use strict';
+  const BUILD_HASH = 'a31f27fe';
+
+// === src/constants.js ===
+// ST-Calendar 常量与配置键
+const SCRIPT_ID = 'st-calendar';
+const RUNTIME_SYMBOL = Symbol.for('st-calendar-runtime');
+const STYLE_ID = 'st-calendar-style';
+const ROOT_ID = 'st-calendar-root';
+const MENU_ITEM_ID = 'st-calendar-magic-wand-entry';
+
+const IDB_NAME = 'st_calendar_db';
+const IDB_STORE = 'kv';
+const STORE_KEY_GLOBAL = 'global_state_v1';
+const STORE_KEY_CHAR_PREFIX = 'char_cal_v1:';
+const STORE_KEY_CHAT_PREFIX = 'chat_cal_v1:';
+
+const PROMPT_KEY_CALENDAR = 'st_calendar_events';
+const PROMPT_KEY_WORKDAY = 'st_calendar_workday';
+const PROMPT_KEY_WEATHER = 'st_calendar_weather';
+
+const REPO_OWNER = 'cone97218-alt';
+const REPO_NAME = 'ST-Calendar';
+const REPO_BRANCH = 'main';
+const BUNDLE_PATH = 'dist/st-calendar.bundle.js';
+const VERSION_PATH = 'dist/version.json';
+
+// === src/host.js ===
+// 宿主窗口桥接、生命周期清理与工具函数
+const host = (window.parent && window.parent !== window) ? window.parent : window;
+const doc = host.document;
+
+function createHostAbortController() {
+  const Ctor = host.AbortController || AbortController;
+  return new Ctor();
+}
+
+function getStContext() {
+  try {
+    if (host.SillyTavern && typeof host.SillyTavern.getContext === 'function') {
+      return host.SillyTavern.getContext();
+    }
+  } catch {}
+  return null;
+}
+
+function getChatMessages() {
+  const ctx = getStContext();
+  return Array.isArray(ctx?.chat) ? ctx.chat : [];
+}
+
+function getCurrentCharKey() {
+  const ctx = getStContext();
+  if (!ctx) return 'default';
+  if (ctx.groupId) return `group:${ctx.groupId}`;
+  const chId = ctx.characterId;
+  if (chId != null && Array.isArray(ctx.characters) && ctx.characters[chId]) {
+    const ch = ctx.characters[chId];
+    return `char:${ch.avatar || ch.name || chId}`;
+  }
+  if (ctx.name2) return `name:${ctx.name2}`;
+  return 'default';
+}
+
+function getCurrentChatKey() {
+  const ctx = getStContext();
+  if (!ctx) return 'default';
+  if (typeof ctx.getCurrentChatId === 'function') {
+    const cid = ctx.getCurrentChatId();
+    if (cid) return String(cid);
+  }
+  if (ctx.chatId) return String(ctx.chatId);
+  return `${getCurrentCharKey()}:main`;
+}
+
+function notify(type, msg, title = '剧情日历') {
+  try {
+    if (host.toastr && typeof host.toastr[type] === 'function') {
+      host.toastr[type](String(msg || ''), title);
+      return;
+    }
+  } catch {}
+  console.log(`[ST-Calendar:${type}] ${msg}`);
+}
+
+function hostFetch(url, opts) {
+  const fn = typeof host.fetch === 'function' ? host.fetch.bind(host) : fetch;
+  return fn(url, opts);
+}
+
+function escapeHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function deepClone(obj) {
+  try {
+    if (typeof structuredClone === 'function') return structuredClone(obj);
+  } catch {}
+  return JSON.parse(JSON.stringify(obj));
+}
+
+// 幂等运行时清理管理器
+const runtimeDisposers = [];
+let rootAbort = createHostAbortController();
+
+function onDispose(fn) {
+  if (typeof fn === 'function') runtimeDisposers.push(fn);
+}
+
+function cleanupRuntime() {
+  try { rootAbort.abort(); } catch {}
+  while (runtimeDisposers.length) {
+    const fn = runtimeDisposers.pop();
+    try { fn(); } catch {}
+  }
+  try { doc.getElementById(ROOT_ID)?.remove(); } catch {}
+  try { doc.getElementById(STYLE_ID)?.remove(); } catch {}
+  try { doc.getElementById(MENU_ITEM_ID)?.remove(); } catch {}
+  try {
+    const ctx = getStContext();
+    if (ctx && typeof ctx.setExtensionPrompt === 'function') {
+      ctx.setExtensionPrompt(PROMPT_KEY_CALENDAR, '', 1, 0);
+      ctx.setExtensionPrompt(PROMPT_KEY_WORKDAY, '', 1, 0);
+      ctx.setExtensionPrompt(PROMPT_KEY_WEATHER, '', 1, 0);
+    }
+  } catch {}
+}
+
+// 启动前先清理旧实例（热重载必备）
+if (typeof host[RUNTIME_SYMBOL] === 'function') {
+  try { host[RUNTIME_SYMBOL](); } catch {}
+}
+host[RUNTIME_SYMBOL] = cleanupRuntime;
+try {
+  window.addEventListener('unload', cleanupRuntime, { once: true });
+} catch {}
+
+// === src/core/time.js ===
+const stamp = /<!--\s*(?:QQJ|SDC|myknots)-(start|end)\b([\s\S]*?)-->|<bbs_(start|end)\b[^>]*>([\s\S]*?)<\/bbs_\3\s*>/giu;
+const known = value => /^(?:未知|未明确|未明|不详|unknown)$/iu.test(value || '') ? '' : value || '';
+const field = (raw, name) => new RegExp(`(?:^|[|｜])\\s*${name}\\s*[=＝:]\\s*([^|｜]+)`, 'iu').exec(raw)?.[1]?.trim() || '';
+const pad = value => String(value).padStart(2, '0');
+
+function clockTime(raw) {
+  const match = /^(?:(上午|下午|中午|凌晨|清晨|早晨|早上|晚上|夜间|AM|PM)\s*)?(\d{1,2})\s*:\s*(\d{2})(?:\s*:\s*(\d{2}))?(?:\s*(AM|PM))?$/iu.exec(raw.normalize('NFKC'));
+  if (!match) return null;
+  let hour = Number(match[2]);
+  const minute = Number(match[3]), period = match[1] || match[5];
+  if (hour > 23 || minute > 59 || Number(match[4] || 0) > 59 || period && hour > 12) return null;
+  if (period) hour = hour % 12 + (/下午|中午|晚上|夜间|PM/iu.test(period) ? 12 : 0);
+  return `${pad(hour)}:${pad(minute)}`;
+}
+
+function stampFields(tag) {
+  if (tag[1]) return { kind: tag[1].toLowerCase(), date: known(field(tag[2], 'date')), weekday: known(field(tag[2], 'weekday')), time: clockTime(field(tag[2], 'time')) };
+  const match = /^([\s\S]*?)\s+((?:(?:上午|下午|中午|凌晨|清晨|早晨|早上|晚上|夜间|AM|PM)\s*)?[\d０-９]{1,2}\s*[:：]\s*[\d０-９]{2}(?:\s*[:：]\s*[\d０-９]{2})?(?:\s*(?:AM|PM))?)$/iu.exec(tag[4].trim());
+  return { kind: tag[3].toLowerCase(), date: known(match?.[1]?.trim()), weekday: '', time: match ? clockTime(match[2]) : null };
+}
+
+const SHICHEN_HOURS = {
+  子: 0, 丑: 2, 寅: 4, 卯: 6, 辰: 8, 巳: 10,
+  午: 12, 未: 14, 申: 16, 酉: 18, 戌: 20, 亥: 22,
+};
+
+const PERIOD_TIMES = {
+  破晓: '05:30', 黎明: '06:00', 拂晓: '06:00', 清晨: '06:30', 早晨: '07:30', 早上: '08:00',
+  上午: '09:30', 正午: '12:00', 中午: '12:00', 午间: '12:30', 午后: '14:00', 下午: '15:00',
+  傍晚: '17:30', 黄昏: '18:00', 暮色: '18:30', 入夜: '19:30', 夜晚: '20:30', 晚上: '21:00',
+  夜里: '22:00', 深夜: '23:00', 子夜: '00:00', 午夜: '00:00', 半夜: '01:00', 凌晨: '03:00',
+};
+
+function parseAncientClock(raw) {
+  const shichenMatch = /([子丑寅卯辰巳午未申酉戌亥])时(初|正)?(?:([一二三四1234])刻)?/u.exec(raw);
+  if (shichenMatch) {
+    let hour = SHICHEN_HOURS[shichenMatch[1]];
+    if (shichenMatch[2] === '初') hour = (hour + 23) % 24;
+    const keMap = { 一: 15, 二: 30, 三: 45, 四: 0, '1': 15, '2': 30, '3': 45, '4': 0 };
+    const minute = shichenMatch[3] ? (keMap[shichenMatch[3]] ?? 0) : 0;
+    return { token: shichenMatch[0], time: `${pad(hour)}:${pad(minute)}` };
+  }
+  const gengMatch = /([一二三四五12345])更/u.exec(raw);
+  if (gengMatch) {
+    const gengMap = { 一: '19:00', 二: '21:00', 三: '23:00', 四: '01:00', 五: '03:00', '1': '19:00', '2': '21:00', '3': '23:00', '4': '01:00', '5': '03:00' };
+    return { token: gengMatch[0], time: gengMap[gengMatch[1]] || '00:00' };
+  }
+  for (const [label, time] of Object.entries(PERIOD_TIMES)) {
+    if (raw.endsWith(label) || new RegExp(`(?:^|[\\s·•])${label}(?:$|[\\s·•])`, 'u').test(raw)) {
+      return { token: label, time };
+    }
+  }
+  return null;
+}
+
+function parseBbsTime(raw, { allowAncient = false } = {}) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  let text = raw.trim();
+  let weekday = '';
+  const wkMatch = /(?:^|[\s,，·•])(星期[一二三四五六日天]|(?:周|週|礼拜|禮拜)[一二三四五六日天]|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)(?=$|[\s,，·•])/iu.exec(text);
+  if (wkMatch) {
+    weekday = wkMatch[1].trim();
+    text = (text.slice(0, wkMatch.index) + ' ' + text.slice(wkMatch.index + wkMatch[0].length)).replace(/\s+/g, ' ').trim();
+  }
+  const match = /^([\s\S]*?)\s+((?:(?:上午|下午|中午|凌晨|清晨|早晨|早上|晚上|夜间|AM|PM)\s*)?[\d０-９]{1,2}\s*[:：]\s*[\d０-９]{2}(?:\s*[:：]\s*[\d０-９]{2})?(?:\s*(?:AM|PM))?)$/iu.exec(text);
+  if (match) {
+    const time = clockTime(match[2]);
+    if (!time) return null;
+    const datePart = match[1].trim();
+    return { source: 'story', date: known(datePart), weekday: known(weekday), time };
+  }
+  const timeOnly = clockTime(text);
+  if (timeOnly) return { source: 'story', date: '', weekday: known(weekday), time: timeOnly };
+  if (allowAncient) {
+    const ancient = parseAncientClock(text);
+    if (ancient) {
+      const datePart = text.replace(ancient.token, '').replace(/[·•\s]+$/u, '').replace(/\s+/g, ' ').trim();
+      return {
+        source: 'story',
+        date: known(datePart || text),
+        weekday: known(weekday || ancient.token),
+        time: ancient.time,
+      };
+    }
+  }
+  return null;
+}
+
+function parseTopFormatTime(body) {
+  if (typeof body !== 'string' || !body.includes('✧')) return null;
+  const bars = [...body.matchAll(/✧([^✧\r\n]+?[|｜][^✧\r\n]+?)✧/gu)];
+  for (let i = bars.length - 1; i >= 0; i--) {
+    const timeField = bars[i][1].split(/[|｜]/)[0]?.trim();
+    const parsed = parseBbsTime(timeField, { allowAncient: true });
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+function readLeafClock(leaf) {
+  if (!leaf || typeof leaf !== 'object') return null;
+  for (const candidate of [leaf.timeEnd, leaf.delta?.time, leaf.timeStart, leaf.timeLabel]) {
+    const parsed = parseBbsTime(candidate);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+function readBaiBaiBookClock(messages = []) {
+  const latest = latestAiFloor(messages)?.message;
+  const directLeaf = readLeafClock(latest?.extra?.bbs_leaf);
+  if (directLeaf) return directLeaf;
+
+  const api = (typeof host !== 'undefined' && host?.STBaiBaiBook) || globalThis.STBaiBaiBook || (typeof window !== 'undefined' ? window.STBaiBaiBook : null);
+  if (api) {
+    try {
+      const stateTime = api.getVar?.('state.time') || api.getSnapshot?.()?.state?.time;
+      const parsedState = parseBbsTime(stateTime);
+      if (parsedState) return parsedState;
+    } catch {}
+    try {
+      const history = api.getInjectedHistory?.() || api.getHistory?.();
+      const nodes = Array.isArray(history?.nodes) ? history.nodes : [];
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const parsedNode = readLeafClock(nodes[i]);
+        if (parsedNode) return parsedNode;
+      }
+    } catch {}
+  }
+
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const parsed = readLeafClock(messages[i]?.extra?.bbs_leaf);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+function latestAiFloor(messages, beforeIndex = messages.length) {
+  for (let i = beforeIndex - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (!message || message.is_user || message.is_system || ['user', 'system'].includes(message.role) || typeof message.mes !== 'string' || !message.mes) continue;
+    return { index: i, message };
+  }
+  for (let i = beforeIndex - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (!message || message.is_user || ['user'].includes(message.role) || !message?.extra?.bbs_hidden || typeof message.mes !== 'string' || !message.mes) continue;
+    return { index: i, message };
+  }
+  return null;
+}
+
+function readPhoneTime(messages, now = new Date()) {
+  // 结束戳代表最新AI楼结束时的剧情时间，不拿更旧楼层补当前时间。
+  const floor = latestAiFloor(messages);
+  const body = floor?.message.mes || '';
+  const tags = [...body.matchAll(stamp)].map(stampFields);
+  const current = tags.filter(tag => tag.kind === 'end').at(-1) || tags.at(-1);
+  if (current?.time) return { source: 'story', date: current.date, weekday: current.weekday, time: current.time };
+  if (!tags.length && floor) {
+    const topFormatClock = parseTopFormatTime(body);
+    if (topFormatClock) return topFormatClock;
+    const bbsClock = readBaiBaiBookClock(messages);
+    if (bbsClock) return bbsClock;
+  }
+  return {
+    source: 'real', date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+    weekday: now.toLocaleDateString('zh-CN', { weekday: 'long' }),
+    time: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
+  };
+}
+
+// === src/core/weather.js ===
+// 剧情与装饰天气；优先联动日历系统的剧情天气，接口暂缺时提供随季节变化的装饰天气，不联网、不反向写入剧情。
+function readLockWeather(api = globalThis.STSevenDaysCal, now = new Date(), calendar = null) {
+  let cal = calendar;
+  let targetApi = api;
+  if (api && typeof api.month === 'function' && !calendar) {
+    cal = api;
+    targetApi = globalThis.STSevenDaysCal;
+  }
+
+  // 1. 优先联动日历模块的天气系统
+  if (cal) {
+    try {
+      const calWeather = cal.weatherInfo?.() || cal.month?.(0)?.weather;
+      if (calWeather) {
+        const isAncient = calWeather.worldEra === 'ancient';
+        const text = (isAncient ? (ANCIENT_WEATHER_TEXT[calWeather.type] || calWeather.cn) : calWeather.cn) || '晴';
+        const tempText = isAncient
+          ? (ANCIENT_TEMP_WORDS.find(w => calWeather.temp <= w.max)?.word || '')
+          : (calWeather.temp != null ? `${calWeather.temp}°C` : '');
+        const title = `地点：${calWeather.location || '默认'}${calWeather.locationSourceLabel ? ` · 来源：${calWeather.locationSourceLabel}` : ''} · ${text}${tempText ? ` ${tempText}` : ''}`;
+        return {
+          type: calWeather.type || 'sunny',
+          text,
+          temperature: tempText,
+          source: calWeather.isManual ? 'manual' : 'calendar',
+          location: calWeather.location || '',
+          title,
+        };
+      }
+    } catch {}
+  }
+
+  // 2. 外部构画天气 api
+  if (targetApi?.apiVersion === 1 && typeof targetApi.getPhoneSnapshot === 'function') {
+    const snapshot = targetApi.getPhoneSnapshot();
+    if (snapshot?.weather?.text) return { text: String(snapshot.weather.text), temperature: String(snapshot.weather.temperature || ''), source: 'gouhua', ...(snapshot.weather.type ? { type: snapshot.weather.type } : {}) };
+  }
+
+  // 3. 装饰天气回退
+  const month = (now instanceof Date && !isNaN(now)) ? now.getMonth() + 1 : 10;
+  const seasonal = month >= 3 && month <= 5 ? { text: '晴', temperature: '18°C', type: 'sunny' }
+    : month >= 6 && month <= 8 ? { text: '晴朗', temperature: '28°C', type: 'sunny' }
+    : month >= 9 && month <= 11 ? { text: '晴', temperature: '22°C', type: 'sunny' }
+    : { text: '晴冷', temperature: '6°C', type: 'sunny_cold' };
+  return { ...seasonal, source: 'decoration' };
+}
+
+// 天气系统核心引擎：基于 Open-Meteo 开源气象 API、四季加权概率表、古今地名映射及古风辞藻渲染
+
+const WEATHER_TABLE = {
+  spring: [
+    { type: 'sunny', weight: 25, cn: '晴朗', en: 'Sunny', tempRange: [15, 25], icon: '☀️' },
+    { type: 'partly_cloudy', weight: 20, cn: '晴间多云', en: 'Partly Cloudy', tempRange: [14, 23], icon: '⛅' },
+    { type: 'cloudy', weight: 20, cn: '多云', en: 'Cloudy', tempRange: [12, 22], icon: '⛅' },
+    { type: 'overcast', weight: 10, cn: '阴天', en: 'Overcast', tempRange: [10, 18], icon: '☁️' },
+    { type: 'light_rain', weight: 15, cn: '小雨', en: 'Light Rain', tempRange: [10, 18], icon: '🌧️' },
+    { type: 'moderate_rain', weight: 8, cn: '中雨', en: 'Moderate Rain', tempRange: [8, 16], icon: '🌧️' },
+    { type: 'windy', weight: 8, cn: '大风', en: 'Windy', tempRange: [10, 20], icon: '🍃' },
+    { type: 'foggy', weight: 5, cn: '雾', en: 'Foggy', tempRange: [8, 15], icon: '🌫️' },
+    { type: 'thunderstorm', weight: 3, cn: '雷暴', en: 'Thunderstorm', tempRange: [12, 20], icon: '⛈️', extreme: true },
+    { type: 'hail', weight: 1, cn: '冰雹', en: 'Hail', tempRange: [5, 15], icon: '🌨️', extreme: true },
+  ],
+  summer: [
+    { type: 'sunny_hot', weight: 20, cn: '晴热', en: 'Sunny & Hot', tempRange: [30, 38], icon: '☀️' },
+    { type: 'partly_cloudy', weight: 15, cn: '晴间多云', en: 'Partly Cloudy', tempRange: [28, 35], icon: '⛅' },
+    { type: 'cloudy', weight: 10, cn: '多云', en: 'Cloudy', tempRange: [26, 32], icon: '⛅' },
+    { type: 'humid', weight: 10, cn: '闷热潮湿', en: 'Humid', tempRange: [28, 36], icon: '💧' },
+    { type: 'shower', weight: 12, cn: '阵雨', en: 'Shower', tempRange: [24, 30], icon: '🌦️' },
+    { type: 'moderate_rain', weight: 8, cn: '中雨', en: 'Moderate Rain', tempRange: [22, 28], icon: '🌧️' },
+    { type: 'heavy_rain', weight: 8, cn: '大雨', en: 'Heavy Rain', tempRange: [20, 26], icon: '🌧️' },
+    { type: 'thunderstorm', weight: 10, cn: '雷阵雨', en: 'Thunderstorm', tempRange: [22, 30], icon: '⛈️' },
+    { type: 'typhoon', weight: 2, cn: '台风', en: 'Typhoon', tempRange: [22, 28], icon: '🌀', extreme: true },
+    { type: 'heatwave', weight: 5, cn: '高温热浪', en: 'Heatwave', tempRange: [36, 42], icon: '🔥', extreme: true },
+  ],
+  autumn: [
+    { type: 'sunny', weight: 30, cn: '秋高气爽', en: 'Clear Autumn', tempRange: [12, 22], icon: '🌤️' },
+    { type: 'partly_cloudy', weight: 15, cn: '晴间多云', en: 'Partly Cloudy', tempRange: [11, 21], icon: '⛅' },
+    { type: 'cloudy', weight: 15, cn: '多云', en: 'Cloudy', tempRange: [10, 20], icon: '⛅' },
+    { type: 'overcast', weight: 10, cn: '阴天', en: 'Overcast', tempRange: [8, 16], icon: '☁️' },
+    { type: 'light_rain', weight: 12, cn: '秋雨', en: 'Autumn Rain', tempRange: [8, 16], icon: '🌧️' },
+    { type: 'windy', weight: 13, cn: '秋风', en: 'Autumn Wind', tempRange: [8, 18], icon: '🍂' },
+    { type: 'foggy', weight: 8, cn: '晨雾', en: 'Foggy', tempRange: [5, 14], icon: '🌫️' },
+    { type: 'frost', weight: 4, cn: '霜降', en: 'Frost', tempRange: [0, 8], icon: '❄️' },
+    { type: 'heavy_rain', weight: 3, cn: '暴雨', en: 'Heavy Rain', tempRange: [8, 14], icon: '🌧️', extreme: true },
+  ],
+  winter: [
+    { type: 'sunny_cold', weight: 20, cn: '晴冷', en: 'Sunny & Cold', tempRange: [-5, 5], icon: '☀️' },
+    { type: 'cloudy', weight: 20, cn: '多云', en: 'Cloudy', tempRange: [-3, 5], icon: '⛅' },
+    { type: 'overcast', weight: 15, cn: '阴天', en: 'Overcast', tempRange: [-5, 3], icon: '☁️' },
+    { type: 'light_snow', weight: 12, cn: '小雪', en: 'Light Snow', tempRange: [-8, 0], icon: '🌨️' },
+    { type: 'moderate_snow', weight: 7, cn: '中雪', en: 'Moderate Snow', tempRange: [-10, -2], icon: '🌨️' },
+    { type: 'sleet', weight: 5, cn: '雨夹雪', en: 'Sleet', tempRange: [-2, 3], icon: '🌨️' },
+    { type: 'windy_cold', weight: 10, cn: '寒风刺骨', en: 'Biting Wind', tempRange: [-10, 0], icon: '🌬️' },
+    { type: 'foggy', weight: 5, cn: '大雾', en: 'Dense Fog', tempRange: [-3, 3], icon: '🌫️' },
+    { type: 'heavy_snow', weight: 5, cn: '大雪', en: 'Heavy Snow', tempRange: [-15, -5], icon: '❄️', extreme: true },
+    { type: 'blizzard', weight: 2, cn: '暴风雪', en: 'Blizzard', tempRange: [-20, -8], icon: '🌨️', extreme: true },
+    { type: 'ice_storm', weight: 1, cn: '冰暴', en: 'Ice Storm', tempRange: [-10, -2], icon: '🧊', extreme: true },
+  ],
+};
+
+const WMO_MAP = {
+  0: { type: 'sunny', cn: '晴朗', en: 'Clear', icon: '☀️', extreme: false },
+  1: { type: 'partly_cloudy', cn: '晴间多云', en: 'Mainly Clear', icon: '⛅', extreme: false },
+  2: { type: 'cloudy', cn: '多云', en: 'Partly Cloudy', icon: '⛅', extreme: false },
+  3: { type: 'overcast', cn: '阴天', en: 'Overcast', icon: '☁️', extreme: false },
+  45: { type: 'foggy', cn: '雾', en: 'Fog', icon: '🌫️', extreme: false },
+  48: { type: 'foggy', cn: '雾凇', en: 'Rime Fog', icon: '🌫️', extreme: false },
+  51: { type: 'light_rain', cn: '小雨', en: 'Light Drizzle', icon: '🌧️', extreme: false },
+  53: { type: 'light_rain', cn: '小雨', en: 'Moderate Drizzle', icon: '🌧️', extreme: false },
+  55: { type: 'moderate_rain', cn: '中雨', en: 'Dense Drizzle', icon: '🌧️', extreme: false },
+  56: { type: 'sleet', cn: '雨夹雪', en: 'Freezing Drizzle', icon: '🌨️', extreme: false },
+  57: { type: 'sleet', cn: '雨夹雪', en: 'Dense Freezing Drizzle', icon: '🌨️', extreme: false },
+  61: { type: 'light_rain', cn: '小雨', en: 'Slight Rain', icon: '🌧️', extreme: false },
+  63: { type: 'moderate_rain', cn: '中雨', en: 'Rain', icon: '🌧️', extreme: false },
+  65: { type: 'heavy_rain', cn: '大雨', en: 'Heavy Rain', icon: '🌧️', extreme: true },
+  66: { type: 'sleet', cn: '冻雨', en: 'Freezing Rain', icon: '🌨️', extreme: true },
+  67: { type: 'sleet', cn: '冻雨', en: 'Heavy Freezing Rain', icon: '🌨️', extreme: true },
+  71: { type: 'light_snow', cn: '小雪', en: 'Slight Snow', icon: '🌨️', extreme: false },
+  73: { type: 'moderate_snow', cn: '中雪', en: 'Snow', icon: '🌨️', extreme: false },
+  75: { type: 'heavy_snow', cn: '大雪', en: 'Heavy Snow', icon: '❄️', extreme: true },
+  77: { type: 'snow', cn: '雪粒', en: 'Snow Grains', icon: '❄️', extreme: false },
+  80: { type: 'shower', cn: '阵雨', en: 'Rain Showers', icon: '🌦️', extreme: false },
+  81: { type: 'shower', cn: '阵雨', en: 'Moderate Showers', icon: '🌦️', extreme: false },
+  82: { type: 'heavy_rain', cn: '暴雨', en: 'Violent Showers', icon: '🌧️', extreme: true },
+  85: { type: 'light_snow', cn: '阵雪', en: 'Snow Showers', icon: '🌨️', extreme: false },
+  86: { type: 'heavy_snow', cn: '暴雪', en: 'Heavy Snow Showers', icon: '❄️', extreme: true },
+  95: { type: 'thunderstorm', cn: '雷暴', en: 'Thunderstorm', icon: '⛈️', extreme: true },
+  96: { type: 'thunderstorm', cn: '雷暴夹冰雹', en: 'Thunderstorm with Hail', icon: '⛈️', extreme: true },
+  99: { type: 'thunderstorm', cn: '强雷暴夹冰雹', en: 'Heavy Thunderstorm with Hail', icon: '⛈️', extreme: true },
+};
+
+const ANCIENT_TO_MODERN = {
+  长安: '西安',
+  洛阳: '洛阳',
+  建康: '南京',
+  金陵: '南京',
+  江宁: '南京',
+  临安: '杭州',
+  钱塘: '杭州',
+  燕京: '北京',
+  大都: '北京',
+  幽州: '北京',
+  襄阳: '襄阳',
+  开封: '开封',
+  汴梁: '开封',
+  汴京: '开封',
+  姑苏: '苏州',
+  吴中: '苏州',
+  成都府: '成都',
+  蜀都: '成都',
+  广陵: '扬州',
+  江都: '扬州',
+  江陵: '荆州',
+  渤海: '天津',
+  平城: '大同',
+  咸阳: '咸阳',
+  许昌: '许昌',
+  邺城: '邯郸',
+  寿春: '淮南',
+  襄平: '辽阳',
+};
+
+const ANCIENT_WEATHER_TEXT = {
+  light_rain: '微雨如丝',
+  moderate_rain: '细雨绵绵',
+  heavy_rain: '大雨倾盆',
+  shower: '骤雨时落',
+  thunderstorm: '雷电交作',
+  foggy: '雾气弥漫',
+  windy: '风势渐紧',
+  windy_cold: '朔风凛冽',
+  humid: '暑热潮闷',
+  sunny_hot: '烈日当空',
+  heatwave: '酷热难当',
+  light_snow: '小雪初降',
+  moderate_snow: '雪花纷飞',
+  heavy_snow: '大雪封途',
+  sleet: '雨雪交加',
+  frost: '霜露凝寒',
+  hail: '冰雹骤落',
+  typhoon: '狂风卷地',
+  blizzard: '风雪暴烈',
+  ice_storm: '冰雨如刀',
+  sunny: '晴朗无云',
+  cloudy: '云开半掩',
+  overcast: '天色阴沉',
+  partly_cloudy: '晴间多云',
+  sunny_cold: '天晴而寒',
+};
+
+const ANCIENT_TEMP_WORDS = [
+  { max: 0, word: '寒气逼人' },
+  { max: 8, word: '微寒' },
+  { max: 16, word: '略凉' },
+  { max: 24, word: '温润宜人' },
+  { max: 30, word: '微热' },
+  { max: 36, word: '暑气渐盛' },
+  { max: 99, word: '酷热难耐' },
+];
+
+const ANCIENT_IMPACTS = {
+  light_rain: '行路宜携伞，衣衫勿湿',
+  moderate_rain: '道路泥泞，舟车稍缓',
+  heavy_rain: '沟渠暴涨，宜避外行',
+  shower: '雨来忽至，宜备蓑笠',
+  thunderstorm: '雷鸣电闪，不可空旷久立',
+  foggy: '雾深路迷，行路须谨慎',
+  windy: '风劲尘起，行路需防坠物',
+  windy_cold: '寒风侵骨，当添衣保暖',
+  humid: '暑湿相蒸，易生倦怠',
+  sunny_hot: '烈日曝身，当避炎暑',
+  heatwave: '酷暑难耐，少出为宜',
+  light_snow: '薄雪初覆，道路湿滑',
+  moderate_snow: '积雪渐厚，行路不便',
+  heavy_snow: '风雪封途，出行暂停',
+  sleet: '冰滑难行，当缓步谨慎',
+  frost: '晨寒地滑，注意防寒',
+  hail: '冰雹伤物，当避檐下',
+  typhoon: '狂风大作，闭户避风',
+  blizzard: '暴雪狂风，不可远行',
+  ice_storm: '冰雨骤急，树木易折',
+};
+
+const MODERN_IMPACTS = {
+  light_rain: '可能需要撑伞，出行稍受影响',
+  moderate_rain: '户外活动受限，路面湿滑',
+  heavy_rain: '不宜外出，注意低洼积水',
+  shower: '短时降雨，可能突然开始又突然停止',
+  thunderstorm: '电闪雷鸣，不宜在空旷处停留',
+  foggy: '能见度低，出行驾车需小心',
+  windy: '风力较大，注意防风保暖',
+  windy_cold: '寒风凛冽，需要厚衣防寒',
+  humid: '空气闷热潮湿，体感偏黏腻',
+  sunny_hot: '烈日当空，注意防晒和补水',
+  heatwave: '极端高温，尽量减少户外活动',
+  light_snow: '薄雪覆盖，路面微滑',
+  moderate_snow: '积雪明显，路滑减速',
+  heavy_snow: '大雪封路，交通易受阻',
+  sleet: '雨雪混杂，地面湿冷难行',
+  frost: '地面结霜，清晨微寒',
+  hail: '冰雹突降，注意寻找庇护',
+  typhoon: '强台风影响，避免非必要外出',
+  blizzard: '暴风雪天气，严禁远行',
+  ice_storm: '冰冻严重，小心滑倒',
+};
+
+const GEO_CACHE = new Map();
+const WEATHER_CACHE = new Map();
+
+const SOLAR_TERMS = [
+  '小寒', '大寒', '立春', '雨水', '惊蛰', '春分',
+  '清明', '谷雨', '立夏', '小满', '芒种', '夏至',
+  '小暑', '大暑', '立秋', '处暑', '白露', '秋分',
+  '寒露', '霜降', '立冬', '小雪', '大雪', '冬至',
+];
+
+const SOLAR_TERM_C_21 = [
+  5.4055, 20.12, 3.87, 18.73, 5.63, 20.646, 4.81, 20.1, 5.52, 21.04, 5.678, 21.37,
+  7.108, 22.83, 7.5, 23.13, 7.646, 23.042, 8.318, 23.438, 7.438, 22.36, 7.18, 21.94,
+];
+
+function getSolarTerm(year, month, day) {
+  const y = Number(year) || new Date().getFullYear();
+  const m = Number(month) || 1;
+  const d = Number(day) || 1;
+  const y2 = y % 100;
+  const D = 0.2422;
+  const termIdx1 = (m - 1) * 2;
+  const termIdx2 = termIdx1 + 1;
+  const L = Math.floor((y2 - 1) / 4);
+  const day1 = Math.floor(y2 * D + SOLAR_TERM_C_21[termIdx1]) - L;
+  const day2 = Math.floor(y2 * D + SOLAR_TERM_C_21[termIdx2]) - L;
+
+  if (d === day1) return { term: SOLAR_TERMS[termIdx1], isExactDay: true };
+  if (d === day2) return { term: SOLAR_TERMS[termIdx2], isExactDay: true };
+  if (d < day1) {
+    const prevIdx = (termIdx1 + 23) % 24;
+    return { term: SOLAR_TERMS[prevIdx], isExactDay: false };
+  }
+  if (d < day2) {
+    return { term: SOLAR_TERMS[termIdx1], isExactDay: false };
+  }
+  return { term: SOLAR_TERMS[termIdx2], isExactDay: false };
+}
+
+function getHourlyTemperature(baseTemp, timeStr = '', { season = 'spring', isRainy = false, diurnalRange = null, seed = '' } = {}) {
+  const temp = typeof baseTemp === 'number' ? baseTemp : 20;
+  if (!timeStr || typeof timeStr !== 'string') return temp;
+  const match = /^(\d{1,2})(?::(\d{2}))?/.exec(timeStr.trim());
+  if (!match) return temp;
+  const hour = Number(match[1]);
+  const minute = Number(match[2] || 0);
+  const timeFraction = hour + minute / 60;
+
+  let diurnal = typeof diurnalRange === 'number'
+    ? diurnalRange
+    : (season === 'summer' ? 6 : season === 'winter' ? 4 : 5);
+  if (isRainy) {
+    diurnal = Math.max(1.5, diurnal * 0.7);
+  }
+
+  const amplitude = Math.max(1, diurnal / 2);
+  const curve = Math.cos(((timeFraction - 15) / 12) * Math.PI);
+  const offset = curve * amplitude;
+
+  let jitter = 0;
+  if (seed) {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < seed.length; i++) {
+      h ^= seed.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    jitter = (((h >>> 0) % 1000) / 1000 * 2 - 1) * 0.4;
+  }
+  return Math.round(temp + offset + jitter);
+}
+
+function defaultWeatherConfig() {
+  return {
+    enabled: false,
+    worldEra: 'auto', // 'auto' | 'modern' | 'ancient'
+    defaultCity: '北京',
+    ancientLocationMap: [],
+    weatherOverrides: {},
+    solarTermsEnabled: true,
+    injectPrompt: true,
+    continuity: 80,
+    jitter: 2,
+    seedSalt: 0,
+  };
+}
+
+function getSeason(month) {
+  const m = Number(month) || 1;
+  if ([3, 4, 5].includes(m)) return 'spring';
+  if ([6, 7, 8, 9].includes(m)) return 'summer';
+  if ([10, 11].includes(m)) return 'autumn';
+  return 'winter';
+}
+
+function seededRandom(seed = '') {
+  let h = 2166136261 >>> 0;
+  const s = String(seed || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let a = h >>> 0;
+  return function() {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function weightedRandom(items, rng = Math.random) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const total = items.reduce((s, i) => s + (Number(i.weight) || 1), 0);
+  let r = rng() * total;
+  for (const item of items) {
+    r -= (Number(item.weight) || 1);
+    if (r <= 0) return item;
+  }
+  return items[items.length - 1];
+}
+
+function rollWeather(month, { seed = '' } = {}) {
+  const rng = seed ? seededRandom(seed) : Math.random;
+  const season = getSeason(month);
+  const table = WEATHER_TABLE[season] || WEATHER_TABLE.spring;
+  const picked = weightedRandom(table, rng) || table[0];
+  const minTemp = picked.tempRange[0];
+  const maxTemp = picked.tempRange[1];
+  const ratio = seed ? (0.3 + rng() * 0.4) : 0.618;
+  const temp = Math.round(minTemp + (maxTemp - minTemp) * ratio);
+  return {
+    type: picked.type,
+    cn: picked.cn,
+    en: picked.en,
+    temp,
+    minTemp,
+    maxTemp,
+    extreme: Boolean(picked.extreme),
+    icon: picked.icon || '⛅',
+    season,
+    source: 'procedural',
+    isRainy: isRainyType(picked.type),
+  };
+}
+
+function isRainyType(type) {
+  return ['light_rain', 'moderate_rain', 'heavy_rain', 'shower', 'thunderstorm', 'sleet'].includes(type);
+}
+
+function normalizeLocation(raw) {
+  if (!raw) return '';
+  let s = String(raw).trim();
+  s = s.replace(/[·•|]/g, ' ');
+  s = s.split(/[\s,，、/]/)[0];
+  s = s.replace(/(市|省|自治区|特别行政区|县|区|府|城|郡|道)$/g, '');
+  return s;
+}
+
+function mapAncientLocation(raw, ancientMap = []) {
+  if (!raw) return '';
+  const trimmed = String(raw).trim();
+  const base = normalizeLocation(raw);
+  if (Array.isArray(ancientMap)) {
+    const hit = ancientMap.find(x => x && (x.from === trimmed || normalizeLocation(x.from) === base));
+    if (hit && hit.to) return normalizeLocation(hit.to);
+  }
+  return ANCIENT_TO_MODERN[trimmed] || ANCIENT_TO_MODERN[base] || trimmed;
+}
+
+async function geocodeLocation(name) {
+  const cleanName = normalizeLocation(name);
+  if (!cleanName) return null;
+  if (GEO_CACHE.has(cleanName)) return GEO_CACHE.get(cleanName);
+
+  try {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cleanName)}&count=1&language=zh&format=json`;
+    const resp = await hostFetch(url);
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (data?.results?.length) {
+      const r = data.results[0];
+      const info = {
+        name: r.name,
+        latitude: r.latitude,
+        longitude: r.longitude,
+        country: r.country,
+      };
+      GEO_CACHE.set(cleanName, info);
+      return info;
+    }
+  } catch {}
+  return null;
+}
+
+async function fetchOpenMeteoWeather(geo, dateStr) {
+  if (!geo?.latitude || !geo?.longitude || !dateStr) return null;
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const isArchive = dateStr <= todayStr;
+  const baseUrl = isArchive ? 'https://archive-api.open-meteo.com/v1/archive' : 'https://api.open-meteo.com/v1/forecast';
+  const url = `${baseUrl}?latitude=${geo.latitude}&longitude=${geo.longitude}&start_date=${dateStr}&end_date=${dateStr}&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto`;
+
+  try {
+    const resp = await hostFetch(url);
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const idx = data?.daily?.time?.indexOf(dateStr) ?? -1;
+    if (idx < 0) return null;
+
+    const maxTemp = data.daily.temperature_2m_max?.[idx];
+    const minTemp = data.daily.temperature_2m_min?.[idx];
+    const wmoCode = data.daily.weather_code?.[idx];
+    if (maxTemp == null || minTemp == null) return null;
+
+    const range = Math.max(0, maxTemp - minTemp);
+    const temp = Math.round(minTemp + range * 0.618);
+    const info = WMO_MAP[wmoCode] || { type: 'cloudy', cn: '多云', en: 'Cloudy', icon: '⛅', extreme: false };
+
+    return {
+      type: info.type,
+      cn: info.cn,
+      en: info.en,
+      temp,
+      minTemp: Math.round(minTemp),
+      maxTemp: Math.round(maxTemp),
+      extreme: info.extreme,
+      icon: info.icon,
+      source: isArchive ? 'archive' : 'forecast',
+      isRainy: isRainyType(info.type),
+      wmoCode,
+    };
+  } catch {}
+  return null;
+}
+
+function applyContinuity(baseWeather, prevWeather, { continuity = 80, jitter = 2 } = {}) {
+  if (!prevWeather) return baseWeather;
+  if (Math.random() * 100 > continuity) return baseWeather;
+
+  let temp = baseWeather.temp;
+  const prevTemp = typeof prevWeather.temp === 'number' ? prevWeather.temp : temp;
+  const diff = prevTemp - temp;
+  const clamped = Math.max(-2, Math.min(2, diff)) * 0.5;
+  const randomJitter = (Math.random() * 2 - 1) * jitter;
+  temp = Math.round(temp + clamped + randomJitter);
+
+  let type = baseWeather.type;
+  let cn = baseWeather.cn;
+  let icon = baseWeather.icon;
+  if (baseWeather.isRainy && prevWeather.isRainy) {
+    if (Math.random() < 0.2 && prevWeather.type) {
+      type = prevWeather.type;
+      cn = prevWeather.cn;
+      icon = prevWeather.icon;
+    }
+  } else if (!baseWeather.isRainy && !prevWeather.isRainy) {
+    if (Math.random() < 0.2 && prevWeather.type) {
+      type = prevWeather.type;
+      cn = prevWeather.cn;
+      icon = prevWeather.icon;
+    }
+  }
+
+  return {
+    ...baseWeather,
+    type,
+    cn,
+    icon,
+    temp,
+    isRainy: isRainyType(type),
+  };
+}
+
+async function resolveWeatherForDate({
+  dateStr = '',
+  month = 1,
+  location = '',
+  worldEra = 'auto',
+  weatherConfig = defaultWeatherConfig(),
+  previousWeather = null,
+} = {}) {
+  const m = Number(month) || 1;
+  const era = worldEra === 'auto' ? (weatherConfig.worldEra || 'auto') : worldEra;
+  const rawLoc = String(location || weatherConfig.defaultCity || '').trim();
+  const isAncient = era === 'ancient';
+  const targetLoc = isAncient ? mapAncientLocation(rawLoc, weatherConfig.ancientLocationMap) : normalizeLocation(rawLoc);
+
+  const dateKey = dateStr || (month ? `m${month}` : '');
+  const overrides = weatherConfig?.weatherOverrides || {};
+  const manual = overrides[dateKey] || overrides[`${dateKey}|${targetLoc}`] || (rawLoc ? overrides[`${dateKey}|${rawLoc}`] : null);
+  if (manual) {
+    const minTemp = typeof manual.minTemp === 'number' ? manual.minTemp : (typeof manual.temp === 'number' ? manual.temp - 3 : 15);
+    const maxTemp = typeof manual.maxTemp === 'number' ? manual.maxTemp : (typeof manual.temp === 'number' ? manual.temp + 4 : 25);
+    return {
+      type: manual.type || 'cloudy',
+      cn: manual.cn || '多云',
+      en: manual.en || 'Cloudy',
+      temp: typeof manual.temp === 'number' ? manual.temp : 20,
+      minTemp,
+      maxTemp,
+      extreme: Boolean(manual.extreme),
+      icon: manual.icon || '⛅',
+      season: getSeason(m),
+      source: 'manual',
+      isRainy: isRainyType(manual.type || 'cloudy'),
+      isManual: true,
+      note: manual.note || '剧情锁定',
+      location: rawLoc,
+      mappedLocation: targetLoc,
+    };
+  }
+
+  const cacheKey = `${targetLoc || 'none'}_${dateStr || `m${m}`}`;
+  if (WEATHER_CACHE.has(cacheKey)) {
+    const cached = WEATHER_CACHE.get(cacheKey);
+    return applyContinuity(cached, previousWeather, weatherConfig);
+  }
+
+  let result = null;
+  if (targetLoc && dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    const geo = await geocodeLocation(targetLoc);
+    if (geo) {
+      const fetched = await fetchOpenMeteoWeather(geo, dateStr);
+      if (fetched) {
+        result = {
+          ...fetched,
+          location: rawLoc,
+          mappedLocation: targetLoc,
+          season: getSeason(m),
+        };
+      }
+    }
+  }
+
+  if (!result) {
+    const seed = `${dateKey}_${targetLoc || rawLoc}_${weatherConfig?.seedSalt || ''}`;
+    result = rollWeather(m, { seed });
+    result.location = rawLoc;
+    result.mappedLocation = targetLoc;
+  }
+
+  WEATHER_CACHE.set(cacheKey, result);
+  return applyContinuity(result, previousWeather, weatherConfig);
+}
+
+function formatWeatherPrompt(weather, { worldEra = 'modern', includeImpact = false, timeStr = '', solarTerm = null } = {}) {
+  if (!weather) return '';
+  const isAncient = worldEra === 'ancient';
+  const displayTemp = timeStr
+    ? getHourlyTemperature(weather.temp, timeStr, { season: weather.season, isRainy: weather.isRainy })
+    : weather.temp;
+
+  if (isAncient) {
+    const text = ANCIENT_WEATHER_TEXT[weather.type] || weather.cn || '天朗气清';
+    const tempWordEntry = ANCIENT_TEMP_WORDS.find(w => displayTemp <= w.max) || ANCIENT_TEMP_WORDS.at(-1);
+    const tempWord = tempWordEntry?.word || '温润';
+    return `当前天气：${text}，${tempWord}`;
+  }
+
+  return `当前天气：${weather.cn}，气温约 ${displayTemp}°C`;
+}
+
+// === src/core/calendar-engine.js ===
+// 纯日历与历法计算引擎，自包含、无外部依赖。
+// 移植自构画 (ST-SevenDaysCal) 核心日历算法。
+function isGregorian(calendar) {
+  return calendar == null || calendar.kind === 'gregorian' || calendar.id === 'default-gregorian';
+}
+
+function daysInMonth(calendar, month, year = null) {
+  if (isGregorian(calendar)) {
+    if (month === 2 && Number.isInteger(year)) {
+      return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
+    }
+    return [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] || 0;
+  }
+  return Number(calendar?.months?.[month - 1]?.days || 0);
+}
+
+function defaultGregorianCalendar() {
+  return {
+    kind: 'gregorian',
+    id: 'default-gregorian',
+    title: '',
+    era: '',
+    months: [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31].map((days, i) => ({ name: `${i + 1}月`, days })),
+    weekdayCycle: 7,
+  };
+}
+
+function weekdayFor(date, calendar = null, reference = null) {
+  if (isGregorian(calendar) && Number.isInteger(date?.year)) {
+    const d = new Date(0);
+    d.setUTCHours(0, 0, 0, 0);
+    d.setUTCFullYear(date.year, date.month - 1, date.day);
+    return d.getUTCDay();
+  }
+  if (!reference || !Number.isInteger(reference.weekday)) return null;
+  const cycle = Number(calendar?.weekdayCycle || 7);
+  const delta = daysBetweenCalendarDates(reference, date, calendar);
+  if (delta == null) return null;
+  return ((reference.weekday + delta) % cycle + cycle) % cycle;
+}
+
+function ordinalOf(date, calendar) {
+  if (!date || !Number.isInteger(date.month) || !Number.isInteger(date.day)) return null;
+  let n = date.day;
+  for (let m = 1; m < date.month; m++) n += daysInMonth(calendar, m, date.year);
+  return n;
+}
+
+function gregorianOrdinal(date) {
+  const year = +date.year, month = +date.month, day = +date.day;
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day) || month < 1 || month > 12 || day < 1) return null;
+  const value = new Date(0);
+  value.setUTCHours(0, 0, 0, 0);
+  value.setUTCFullYear(year, month - 1, day);
+  if (value.getUTCFullYear() !== year || value.getUTCMonth() !== month - 1 || value.getUTCDate() !== day) return null;
+  return Math.floor(value.getTime() / 86400000);
+}
+
+function calendarDayOrdinal(date, cal) {
+  if (!date || !cal || !Number.isFinite(+date.year) || !Number.isFinite(+date.month) || !Number.isFinite(+date.day)) return null;
+  if (isGregorian(cal)) return gregorianOrdinal(date);
+  const months = Array.isArray(cal.months) ? cal.months : [];
+  if (!months.length || date.month < 1 || date.month > months.length) return null;
+  const days = Number(months[date.month - 1]?.days);
+  if (!Number.isFinite(days) || date.day < 1 || date.day > days) return null;
+  const before = months.slice(0, date.month - 1).reduce((sum, month) => sum + Number(month.days || 0), 0);
+  const yearLen = months.reduce((sum, month) => sum + Number(month.days || 0), 0);
+  return (+date.year * yearLen) + before + (+date.day - 1);
+}
+
+function daysBetweenCalendarDates(from, to, cal) {
+  if (from.year != null && to.year != null) {
+    const a = calendarDayOrdinal(from, cal), b = calendarDayOrdinal(to, cal);
+    return a == null || b == null ? null : b - a;
+  }
+  const a = ordinalOf(from, cal), b = ordinalOf(to, cal);
+  return a == null || b == null ? null : b - a;
+}
+
+function parseWeekdayString(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const match = /(?:周|週|星期|礼拜|禮拜)\s*([一二三四五六日天])|\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i.exec(raw);
+  if (!match) return null;
+  if (match[1]) return { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 }[match[1]];
+  return ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'].indexOf(match[2].toLowerCase());
+}
+
+function parseChineseInt(raw) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (/^\d+$/.test(s)) return Number(s);
+  if (s === '元' || s === '正') return 1;
+  if (s === '冬') return 11;
+  if (s === '腊' || s === '臘') return 12;
+  const digits = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  if (/^[零〇一二三四五六七八九]{2,4}$/.test(s)) {
+    return Number([...s].map(c => digits[c]).join(''));
+  }
+  const clean = s.replace(/^初/, '');
+  if (clean === '十') return 10;
+  if (clean === '二十' || clean === '廿') return 20;
+  if (clean === '三十' || clean === '卅') return 30;
+  if (clean.startsWith('廿') && digits[clean[1]] != null) return 20 + digits[clean[1]];
+  if (clean.startsWith('卅') && digits[clean[1]] != null) return 30 + digits[clean[1]];
+  const m = /^(?:([一二三四五六七八九])?十)?([一二三四五六七八九])?$/.exec(clean);
+  if (m && (m[1] || m[2] || clean.includes('十'))) {
+    const tens = clean.includes('十') ? (m[1] ? digits[m[1]] : 1) : 0;
+    const ones = m[2] ? digits[m[2]] : 0;
+    return tens * 10 + ones;
+  }
+  return null;
+}
+
+function parseDateString(rawDate, rawWeekday = '', calendar = null) {
+  if (!rawDate || typeof rawDate !== 'string') return null;
+  const str = rawDate.trim();
+  const weekday = parseWeekdayString(rawWeekday) ?? parseWeekdayString(str);
+  const defaultYear = Number(calendar?.currentYear) || (calendar?.kind === 'custom' ? 1 : null);
+
+  // 1. 若提供了自定义历法，优先匹配自定义历法的具体月份名称（如 春之月、夏之月、霜月等）
+  if (calendar && Array.isArray(calendar.months)) {
+    for (let i = 0; i < calendar.months.length; i++) {
+      const monthName = String(calendar.months[i]?.name || '').trim();
+      if (!monthName) continue;
+      const escapedMonth = monthName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      // 匹配：[纪年] [第?YYYY年] 月份名 [DD日?]
+      const regex = new RegExp(`^(?:([^\\d\\s年|｜]+?)\\s*)?(?:第\\s*)?(?:(\\d{1,4})\\s*年\\s*)?${escapedMonth}\\s*(\\d{1,3})\\s*日?(?:[\\s,，·•].*)?$`, 'i');
+      const m = str.match(regex);
+      if (m) {
+        const era = m[1]?.trim() === '第' ? '' : (m[1]?.trim() || calendar.era || '');
+        return {
+          eraLabel: era,
+          year: m[2] ? Number(m[2]) : defaultYear,
+          month: i + 1,
+          day: Number(m[3]),
+          ...(weekday != null ? { weekday } : {}),
+        };
+      }
+    }
+    // 匹配 "第1季 15日" 或 "第2月 10日"
+    const ordinalMatch = str.match(/^(?:([^\d\s年|｜]+?)\s*)?(?:第\s*)?(?:(\d{1,4})\s*年\s*)?第\s*(\d{1,2})\s*[季月期]\s*(\d{1,3})\s*日?(?:[\s,，·•].*)?$/i);
+    if (ordinalMatch) {
+      const mIdx = Number(ordinalMatch[3]);
+      if (mIdx >= 1 && mIdx <= calendar.months.length) {
+        const era = ordinalMatch[1]?.trim() === '第' ? '' : (ordinalMatch[1]?.trim() || calendar.era || '');
+        return {
+          eraLabel: era,
+          year: ordinalMatch[2] ? Number(ordinalMatch[2]) : defaultYear,
+          month: mIdx,
+          day: Number(ordinalMatch[4]),
+          ...(weekday != null ? { weekday } : {}),
+        };
+      }
+    }
+  }
+
+  // 1b. 四季历法格式（如 "第1年 春 1日" / "第2年 秋季 15日"）
+  const seasonMatch = str.match(/^(?:([^\d\s年|｜]+?)\s*)?(?:第\s*)?(?:(\d{1,4})\s*年\s*)?(春|夏|秋|冬)(?:季|之月)?\s*(\d{1,3})\s*日?(?:[\s,，·•].*)?$/u);
+  if (seasonMatch) {
+    const seasonMap = { 春: 1, 夏: 2, 秋: 3, 冬: 4 };
+    const era = seasonMatch[1]?.trim() === '第' ? '第' : (seasonMatch[1]?.trim() || calendar?.era || '');
+    return {
+      eraLabel: era === '第' ? '' : era,
+      year: seasonMatch[2] ? Number(seasonMatch[2]) : (defaultYear ?? 1),
+      month: seasonMap[seasonMatch[3]],
+      day: Number(seasonMatch[4]),
+      ...(weekday != null ? { weekday } : {}),
+    };
+  }
+
+  // 2. YYYY-MM-DD or YYYY/MM/DD or YYYY.MM.DD (可带纪年前缀及后续时间/周几文本)
+  let match = str.match(/^(?:([^\d\s年|｜]+)\s*)?(\d{1,4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?:[T\s,，].*)?$/);
+  if (match) {
+    return {
+      year: Number(match[2]),
+      month: Number(match[3]),
+      day: Number(match[4]),
+      eraLabel: match[1]?.trim() || calendar?.era || '',
+      ...(weekday != null ? { weekday } : {}),
+    };
+  }
+  // 3. 中文纪年与 YYYY年MM月DD日 (可带后续时间/周几文本)
+  match = str.match(/^(?:([^\d\s年|｜]+?)\s*)?(?:第\s*)?(\d{1,4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?(?:[T\s,，·•].*)?$/);
+  if (match) {
+    const era = match[1]?.trim() === '第' ? '' : (match[1]?.trim() || calendar?.era || '');
+    return {
+      year: Number(match[2]),
+      month: Number(match[3]),
+      day: Number(match[4]),
+      eraLabel: era,
+      ...(weekday != null ? { weekday } : {}),
+    };
+  }
+  // 3b. 中国古风汉字年月日（如 "永昭三年五月廿二日 小满" / "贞观元年正月初五"）
+  match = str.match(/^(?:([^\d\s年|｜]+?)\s*)?(?:([元零〇一二两三四五六七八九十\d]{1,4})\s*年\s*[·•\s]*)?([正元冬腊臘一二三四五六七八九十\d]{1,2})\s*月\s*([初十廿卅一二三四五六七八九\d]{1,3})\s*[日号號]?(?:[\s,，·•].*)?$/u);
+  if (match) {
+    const y = match[2] ? parseChineseInt(match[2]) : defaultYear;
+    const m = parseChineseInt(match[3]);
+    const d = parseChineseInt(match[4]);
+    if (m != null && d != null) {
+      return {
+        year: y,
+        month: m,
+        day: d,
+        eraLabel: match[1]?.trim() || calendar?.era || '',
+        ...(weekday != null ? { weekday } : {}),
+      };
+    }
+  }
+  // 4. MM-DD or MM月DD日 (可带后续时间/周几文本)
+  match = str.match(/^(\d{1,2})\s*[-/月]\s*(\d{1,2})\s*日?(?:[T\s,，].*)?$/);
+  if (match) {
+    return {
+      year: defaultYear,
+      month: Number(match[1]),
+      day: Number(match[2]),
+      eraLabel: calendar?.era || '',
+      ...(weekday != null ? { weekday } : {}),
+    };
+  }
+  return null;
+}
+
+const BUILTIN_FESTIVALS = [
+  { id: 'builtin:new-year', name: '元旦', type: 'festival', month: 1, day: 1, days: 1, note: '新年第一天' },
+  { id: 'builtin:valentine', name: '情人节', type: 'festival', month: 2, day: 14, days: 1, note: '' },
+  { id: 'builtin:womens-day', name: '妇女节', type: 'festival', month: 3, day: 8, days: 1, note: '' },
+  { id: 'builtin:labor-day', name: '劳动节', type: 'festival', month: 5, day: 1, days: 1, note: '' },
+  { id: 'builtin:youth-day', name: '青年节', type: 'festival', month: 5, day: 4, days: 1, note: '' },
+  { id: 'builtin:childrens-day', name: '儿童节', type: 'festival', month: 6, day: 1, days: 1, note: '' },
+  { id: 'builtin:teachers-day', name: '教师节', type: 'festival', month: 9, day: 10, days: 1, note: '' },
+  { id: 'builtin:national-day', name: '国庆节', type: 'festival', month: 10, day: 1, days: 3, note: '' },
+  { id: 'builtin:halloween', name: '万圣夜', type: 'festival', month: 10, day: 31, days: 1, note: '' },
+  { id: 'builtin:christmas-eve', name: '平安夜', type: 'festival', month: 12, day: 24, days: 1, note: '' },
+  { id: 'builtin:christmas', name: '圣诞节', type: 'festival', month: 12, day: 25, days: 1, note: '' },
+  { id: 'builtin:nye', name: '跨年夜', type: 'festival', month: 12, day: 31, days: 1, note: '' },
+];
+
+function isValidDay(date, cal) {
+  if (!date || !cal || !Array.isArray(cal.months)) return false;
+  const maxDays = date.year != null ? daysInMonth(cal, date.month, date.year) : Number(cal.months[date.month - 1]?.days || 0);
+  return Number.isInteger(date.month) && Number.isInteger(date.day) && date.month > 0 && date.month <= cal.months.length && date.day > 0 && date.day <= maxDays;
+}
+
+function createPhoneCalendarApi({ read, formatDate } = {}) {
+  const monthDays = (cal, month, year) => year == null ? Number(cal.months[month - 1]?.days || 0) : daysInMonth(cal, month, year);
+  const ordinal = (date, cal) => cal.months.slice(0, date.month - 1).reduce((sum, _, i) => sum + monthDays(cal, i + 1, date.year), date.day);
+  const yearLength = (cal, year) => cal.months.reduce((sum, _, i) => sum + monthDays(cal, i + 1, year), 0);
+  const difference = (from, to, cal) => from.year != null && to.year != null ? daysBetweenCalendarDates(from, to, cal) : ordinal(to, cal) - ordinal(from, cal);
+  const validDay = (date, cal) => isValidDay(date, cal);
+  const label = (date, cal, part = 'full') => {
+    if (formatDate) return formatDate(date, cal, part);
+    const year = `${date.eraLabel || cal.era || ''}${date.year != null ? `${date.year}年` : ''}`;
+    return part === 'year' ? year : `${part === 'monthDay' ? '' : year}${cal.months[date.month - 1].name}${date.day}日`;
+  };
+  function source() {
+    const state = read?.();
+    if (!state || !Array.isArray(state.items)) return null;
+    let cal = state.calendar;
+    if (!cal?.months?.length) {
+      cal = { ...defaultGregorianCalendar(), ...(cal || {}) };
+    }
+    const items = state.items.filter(item => ['festival', 'anniversary', 'todo', 'schedule', 'birthday', 'custom'].includes(item?.type) && String(item.name || '').trim() && validDay({ month: item.month, day: item.day, year: null }, cal));
+    return { ...state, calendar: cal, items, today: state.today && validDay(state.today, cal) ? state.today : null };
+  }
+  const itemView = (item, cal) => ({
+    id: String(item.id || `${item.type}:${item.month}:${item.day}:${item.name}`),
+    name: String(item.name),
+    type: item.type === 'festival' ? 'festival' : (item.type === 'todo' || item.type === 'schedule') ? 'todo' : 'anniversary',
+    month: item.month,
+    day: item.day,
+    date: String(item.displayDate || label({ month: item.month, day: item.day }, cal, 'monthDay')),
+    days: Math.max(1, Number(item.days) || 1),
+    note: String(item.note || ''),
+    isBuiltin: Boolean(item.id?.startsWith('builtin:')),
+    ...(item.done !== undefined ? { done: Boolean(item.done) } : {}),
+    ...(item.status ? { status: String(item.status) } : {}),
+    ...(item.todoId ? { todoId: String(item.todoId) } : {}),
+  });
+  function elapsed(item, date, cal) {
+    const start = { year: date.year ?? null, month: item.month, day: item.day };
+    if (!validDay(start, cal)) return null;
+    let delta = difference(start, date, cal);
+    if (delta < 0) {
+      if (date.year != null) delta = difference({ ...start, year: date.year - 1 }, date, cal);
+      else delta += yearLength(cal, null);
+    }
+    return delta;
+  }
+  const covers = (item, date, cal) => { const delta = elapsed(item, date, cal); return delta != null && delta >= 0 && delta < Math.max(1, Number(item.days) || 1); };
+  function until(item, date, cal) {
+    if (covers(item, date, cal)) return 0;
+    let start = { year: date.year ?? null, month: item.month, day: item.day };
+    if (!validDay(start, cal)) return null;
+    let delta = difference(date, start, cal);
+    if (delta < 0) {
+      if (date.year != null) { start = { ...start, year: date.year + 1 }; delta = validDay(start, cal) ? difference(date, start, cal) : null; }
+      else delta += yearLength(cal, null);
+    }
+    return delta;
+  }
+  return Object.freeze({
+    apiVersion: 1,
+    getPhoneCalendar({ monthOffset = 0 } = {}) {
+      const state = source(); if (!state) return null;
+      const { calendar: cal, today, items } = state;
+      const offset = Number.isInteger(monthOffset) ? monthOffset : 0, count = cal.months.length;
+      const absolute = (today?.month || 1) - 1 + offset, turn = Math.floor(absolute / count);
+      const month = (absolute % count + count) % count + 1, year = today?.year == null ? null : today.year + turn;
+      const first = { year, month, day: 1 }, cycle = Number(cal.weekdayCycle || 7);
+      const reference = state.weekdayReference || (Number.isInteger(today?.weekday) ? today : null);
+      let weekday = null;
+      if (reference && Number.isInteger(reference.weekday)) {
+        const delta = difference(reference, first, cal) + (year == null ? turn * yearLength(cal, null) : 0);
+        if (delta != null) weekday = ((reference.weekday + delta) % cycle + cycle) % cycle;
+      } else if (isGregorian(cal) && year != null) weekday = weekdayFor(first, cal);
+      return {
+        year, month, monthName: cal.months[month - 1].name, title: String(cal.title || ''), eraLabel: String(today?.eraLabel || cal.era || ''), yearLabel: label({ ...today, year }, cal, 'year'),
+        today: today ? label(today, cal) : '',
+        totalMonths: cal.months.length,
+        daysInMonth: monthDays(cal, month, year),
+        weekdays: weekday == null ? [] : (Array.isArray(cal.weekdays) && cal.weekdays.length === cycle) ? cal.weekdays : cycle === 7 ? ['一', '二', '三', '四', '五', '六', '日'] : Array.from({ length: cycle }, (_, i) => String(i + 1)),
+        columns: cycle, leading: weekday == null ? 0 : cycle === 7 ? (weekday + 6) % 7 : weekday,
+        days: Array.from({ length: monthDays(cal, month, year) }, (_, i) => {
+          const date = { year, month, day: i + 1, ...(today?.eraLabel ? { eraLabel: today.eraLabel } : {}) };
+          return {
+            day: date.day,
+            label: label(date, cal),
+            isToday: offset === 0 && today?.day === date.day,
+            items: items.filter(item => covers(item, date, cal)).map(item => {
+              const view = itemView(item, cal);
+              if (view.days > 1) {
+                const dayOffset = elapsed(item, date, cal);
+                if (dayOffset != null && dayOffset >= 0) view.currentDay = dayOffset + 1;
+              }
+              return view;
+            }),
+          };
+        }),
+        weather: state.weather || null,
+      };
+    },
+    getPhoneCalendarContext({ query = '' } = {}) {
+      const state = source(); if (!state) return null;
+      const { calendar: cal, today } = state;
+      const weather = state.weather || null;
+      const events = state.items.flatMap(item => {
+        const d = today ? until(item, today, cal) : null;
+        const mentioned = item.name.length >= 2 && String(query).includes(item.name);
+        if (!(d != null && d >= 0 && d <= 7) && !mentioned) return [];
+        const totalDays = Math.max(1, Number(item.days) || 1);
+        const ongoing = d === 0 && totalDays > 1;
+        const dayOffset = ongoing && today ? elapsed(item, today, cal) : null;
+        const currentDay = ongoing ? ((dayOffset != null && dayOffset >= 0) ? dayOffset + 1 : 1) : null;
+        const when = d == null
+          ? ''
+          : ongoing
+            ? `进行中（共${totalDays}天，当前为第${currentDay}天）`
+            : d === 0
+              ? '今天'
+              : totalDays > 1
+                ? `${d}天后（共${totalDays}天）`
+                : `${d}天后`;
+        return [{
+          ...itemView(item, cal),
+          ...(currentDay != null ? { currentDay } : {}),
+          when,
+          order: ongoing ? -1 : d ?? Infinity,
+        }];
+      }).sort((a, b) => a.order - b.order).map(({ order, ...item }) => item);
+      const seenEventKeys = new Set();
+      const uniqueEvents = [];
+      for (const event of events) {
+        const key = `${event.name}|${event.when}`;
+        if (!seenEventKeys.has(key)) {
+          seenEventKeys.add(key);
+          uniqueEvents.push(event);
+        }
+      }
+      return uniqueEvents.length ? { today: today ? label(today, cal) : '', events: uniqueEvents, weather } : (weather ? { today: today ? label(today, cal) : '', events: [], weather } : null);
+    },
+  });
+}
+
+function formatCalendarEventPromptLine(e) {
+  if (!e || !e.name) return '';
+  const totalDays = Math.max(1, Number(e.days) || 1);
+  let whenStr = String(e.when || '').trim();
+  if (totalDays > 1 && !whenStr.includes('共')) {
+    if (Number.isInteger(e.currentDay) && e.currentDay >= 1) {
+      const base = (!whenStr || whenStr === '今天') ? '进行中' : whenStr;
+      whenStr = `${base}（共${totalDays}天，当前为第${e.currentDay}天）`;
+    } else if (whenStr === '进行中' || whenStr === '今天') {
+      whenStr = `进行中（共${totalDays}天，当前为第1天）`;
+    } else if (whenStr) {
+      whenStr = `${whenStr}（共${totalDays}天）`;
+    } else {
+      whenStr = `共${totalDays}天`;
+    }
+  }
+  const prefix = whenStr ? `${whenStr} ` : '';
+  const note = e.note ? `（${e.note}）` : '';
+  return `- ${prefix}${e.name}${note}`;
+}
+
+function defaultWorkdayConfig() {
+  return {
+    enabled: false,
+    injectStory: true,
+    workdays: [1, 2, 3, 4, 5],
+    holidayOverlapStrategy: 'festival_overrides',
+    workdayPrompt: '【工作日状态】当前为工作日，角色处于日常工作/上学作息状态，精力集中，言谈举止贴合平日生活节奏。',
+    holidayPrompt: '【节假日状态】当前为休息日/节假日，角色处于闲暇放松状态，时间自由，可尽情享受休闲、娱乐或私人活动。',
+    timeSlots: [],
+  };
+}
+
+function timeToMinutes(timeStr) {
+  if (!timeStr || typeof timeStr !== 'string') return null;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+function matchesTimeSlot(currentMinutes, slot) {
+  if (currentMinutes == null || !slot) return false;
+  const start = timeToMinutes(slot.startTime);
+  const end = timeToMinutes(slot.endTime);
+  if (start == null || end == null) return false;
+  if (start <= end) {
+    return currentMinutes >= start && currentMinutes < end;
+  }
+  return currentMinutes >= start || currentMinutes < end;
+}
+
+function evaluateDayType(date, calendar, workdayConfig, festivals = []) {
+  if (!date || !workdayConfig) return { isWorkday: false, isHoliday: false, isFestival: false, weekday: null };
+  const weekday = Number.isInteger(date.weekday)
+    ? date.weekday
+    : weekdayFor(date, calendar);
+
+  const configuredWorkdays = Array.isArray(workdayConfig.workdays)
+    ? workdayConfig.workdays
+    : [1, 2, 3, 4, 5];
+
+  const isBaseWorkday = weekday != null && configuredWorkdays.includes(weekday);
+  const isBaseWeekend = weekday != null && !configuredWorkdays.includes(weekday);
+
+  const hasFestival = Array.isArray(festivals) && festivals.some(f => {
+    if (f.type !== 'festival') return false;
+    const days = Math.max(1, Number(f.days) || 1);
+    if (date.month === f.month && date.day >= f.day && date.day < f.day + days) {
+      return true;
+    }
+    if (calendar && Array.isArray(calendar.months)) {
+      const start = { year: date.year ?? null, month: f.month, day: f.day };
+      let delta = daysBetweenCalendarDates(start, date, calendar);
+      if (delta != null && delta < 0 && date.year != null) {
+        delta = daysBetweenCalendarDates({ ...start, year: date.year - 1 }, date, calendar);
+      }
+      if (delta != null && delta >= 0 && delta < days) return true;
+    }
+    return false;
+  });
+
+  if (hasFestival) {
+    if (workdayConfig.holidayOverlapStrategy === 'overlap') {
+      return {
+        isWorkday: isBaseWorkday,
+        isHoliday: true,
+        isFestival: true,
+        weekday,
+      };
+    }
+    return {
+      isWorkday: false,
+      isHoliday: true,
+      isFestival: true,
+      weekday,
+    };
+  }
+
+  return {
+    isWorkday: isBaseWorkday,
+    isHoliday: isBaseWeekend,
+    isFestival: false,
+    weekday,
+  };
+}
+
+function resolveWorkdayHolidayPrompt(timeInfo, calendar, workdayConfig, festivals = []) {
+  if (!workdayConfig?.enabled) return null;
+  const date = timeInfo?.date
+    ? parseDateString(timeInfo.date, timeInfo.weekday, calendar)
+    : (calendar?.currentYear ? { year: calendar.currentYear, month: 1, day: 1, weekday: 1 } : null);
+  if (!date) return null;
+  if (timeInfo?.weekday && date.weekday == null) {
+    date.weekday = parseWeekdayString(timeInfo.weekday);
+  }
+
+  const dayType = evaluateDayType(date, calendar, workdayConfig, festivals);
+  const currentMinutes = timeInfo?.time ? timeToMinutes(timeInfo.time) : null;
+  const timeSlots = Array.isArray(workdayConfig.timeSlots) ? workdayConfig.timeSlots.filter(s => s && s.enabled !== false) : [];
+
+  const matchedSlots = [];
+  if (currentMinutes != null) {
+    for (const slot of timeSlots) {
+      if (!matchesTimeSlot(currentMinutes, slot)) continue;
+      const slotDayType = slot.dayType || 'all';
+      let dayMatch = false;
+      if (slotDayType === 'all') dayMatch = true;
+      else if (slotDayType === 'workday' && dayType.isWorkday) dayMatch = true;
+      else if (slotDayType === 'holiday' && dayType.isHoliday) dayMatch = true;
+      else if (Number.isInteger(Number(slotDayType)) && dayType.weekday === Number(slotDayType)) dayMatch = true;
+
+      if (dayMatch && slot.prompt?.trim()) {
+        matchedSlots.push(slot);
+      }
+    }
+  }
+
+  if (matchedSlots.length > 0) {
+    const slotTexts = matchedSlots.map(s => s.prompt.trim()).join('\n');
+    return {
+      ...dayType,
+      time: timeInfo?.time || '',
+      slotMatched: true,
+      prompt: slotTexts,
+    };
+  }
+
+  const prompts = [];
+  if (dayType.isWorkday && workdayConfig.workdayPrompt?.trim()) {
+    prompts.push(workdayConfig.workdayPrompt.trim());
+  }
+  if (dayType.isHoliday && workdayConfig.holidayPrompt?.trim()) {
+    prompts.push(workdayConfig.holidayPrompt.trim());
+  }
+
+  if (!prompts.length) return null;
+
+  return {
+    ...dayType,
+    time: timeInfo?.time || '',
+    slotMatched: false,
+    prompt: prompts.join('\n'),
+  };
+}
+
+function resolveCalendarWeatherPrompt(timeInfo, calendar, weatherConfig = defaultWeatherConfig(), location = '') {
+  if (!weatherConfig?.enabled) return null;
+  const isAncient = weatherConfig.worldEra === 'ancient' || (weatherConfig.worldEra === 'auto' && Boolean(calendar?.era));
+  const era = isAncient ? 'ancient' : 'modern';
+  let month = 1;
+  let dateStr = '';
+  if (timeInfo?.date) {
+    const parsed = parseDateString(timeInfo.date, timeInfo.weekday, calendar);
+    if (parsed) {
+      month = parsed.month || 1;
+      if (parsed.year && parsed.month && parsed.day) {
+        dateStr = `${String(parsed.year).padStart(4, '0')}-${String(parsed.month).padStart(2, '0')}-${String(parsed.day).padStart(2, '0')}`;
+      }
+    }
+  }
+  const seed = `${dateStr || month}_${location || weatherConfig.defaultCity || ''}_${weatherConfig.seedSalt || ''}`;
+  const weather = rollWeather(month, { seed });
+  const prompt = formatWeatherPrompt(weather, { worldEra: era });
+  return {
+    weather,
+    worldEra: era,
+    prompt,
+  };
+}
+
+// === src/core/calendar-presets.js ===
+// 全球现代国家日历与节假日数据库 (基于 Nager.Date 开源 API 及内置离线预设)
+
+const POPULAR_COUNTRIES = [
+  { code: 'CN', name: '中国', en: 'China', era: '', weekdays: ['一', '二', '三', '四', '五', '六', '日'] },
+  { code: 'JP', name: '日本', en: 'Japan', era: '令和', weekdays: ['月', '火', '水', '木', '金', '土', '日'] },
+  { code: 'US', name: '美国', en: 'United States', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'GB', name: '英国', en: 'United Kingdom', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'KR', name: '韩国', en: 'South Korea', era: '', weekdays: ['월', '화', '수', '목', '금', '토', '일'] },
+  { code: 'FR', name: '法国', en: 'France', era: '', weekdays: ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'] },
+  { code: 'DE', name: '德国', en: 'Germany', era: '', weekdays: ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] },
+  { code: 'RU', name: '俄罗斯', en: 'Russia', era: '', weekdays: ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'] },
+  { code: 'IT', name: '意大利', en: 'Italy', era: '', weekdays: ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'] },
+  { code: 'CA', name: '加拿大', en: 'Canada', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'AU', name: '澳大利亚', en: 'Australia', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'ES', name: '西班牙', en: 'Spain', era: '', weekdays: ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'] },
+  { code: 'BR', name: '巴西', en: 'Brazil', era: '', weekdays: ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'] },
+  { code: 'NL', name: '荷兰', en: 'Netherlands', era: '', weekdays: ['Ma', 'Di', 'Wo', 'Do', 'Vr', 'Za', 'Zo'] },
+  { code: 'CH', name: '瑞士', en: 'Switzerland', era: '', weekdays: ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] },
+  { code: 'SE', name: '瑞典', en: 'Sweden', era: '', weekdays: ['Mån', 'Tis', 'Ons', 'Tor', 'Fre', 'Lör', 'Sön'] },
+  { code: 'SG', name: '新加坡', en: 'Singapore', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'HK', name: '中国香港', en: 'Hong Kong', era: '', weekdays: ['一', '二', '三', '四', '五', '六', '日'] },
+  { code: 'TW', name: '中国台湾', en: 'Taiwan', era: '', weekdays: ['一', '二', '三', '四', '五', '六', '日'] },
+  { code: 'TH', name: '泰国', en: 'Thailand', era: '佛历', weekdays: ['จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.', 'อา.'] },
+  { code: 'VN', name: '越南', en: 'Vietnam', era: '', weekdays: ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'] },
+  { code: 'EG', name: '埃及', en: 'Egypt', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'GR', name: '希腊', en: 'Greece', era: '', weekdays: ['Δευ', 'Τρί', 'Τετ', 'Πέμ', 'Παρ', 'Σάβ', 'Κυρ'] },
+  { code: 'IE', name: '爱尔兰', en: 'Ireland', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'NZ', name: '新西兰', en: 'New Zealand', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+];
+
+const ALL_NAGER_COUNTRIES = [
+  ...POPULAR_COUNTRIES,
+  { code: 'AD', name: '安道尔', en: 'Andorra' },
+  { code: 'AG', name: '安提瓜和巴布达', en: 'Antigua and Barbuda' },
+  { code: 'AI', name: '安圭拉', en: 'Anguilla' },
+  { code: 'AL', name: '阿尔巴尼亚', en: 'Albania' },
+  { code: 'AM', name: '亚美尼亚', en: 'Armenia' },
+  { code: 'AO', name: '安哥拉', en: 'Angola' },
+  { code: 'AR', name: '阿根廷', en: 'Argentina' },
+  { code: 'AT', name: '奥地利', en: 'Austria' },
+  { code: 'AW', name: '阿鲁巴', en: 'Aruba' },
+  { code: 'AX', name: '奥兰群岛', en: 'Åland Islands' },
+  { code: 'BA', name: '波黑', en: 'Bosnia and Herzegovina' },
+  { code: 'BB', name: '巴巴多斯', en: 'Barbados' },
+  { code: 'BD', name: '孟加拉国', en: 'Bangladesh' },
+  { code: 'BE', name: '比利时', en: 'Belgium' },
+  { code: 'BF', name: '布基纳法索', en: 'Burkina Faso' },
+  { code: 'BG', name: '保加利亚', en: 'Bulgaria' },
+  { code: 'BH', name: '巴林', en: 'Bahrain' },
+  { code: 'BI', name: '布隆迪', en: 'Burundi' },
+  { code: 'BJ', name: '贝宁', en: 'Benin' },
+  { code: 'BL', name: '圣巴泰勒米', en: 'Saint Barthélemy' },
+  { code: 'BM', name: '百慕大', en: 'Bermuda' },
+  { code: 'BO', name: '玻利维亚', en: 'Bolivia' },
+  { code: 'BQ', name: '荷兰加勒比区', en: 'Caribbean Netherlands' },
+  { code: 'BS', name: '巴哈马', en: 'Bahamas' },
+  { code: 'BW', name: '博茨瓦纳', en: 'Botswana' },
+  { code: 'BY', name: '白俄罗斯', en: 'Belarus' },
+  { code: 'BZ', name: '伯利兹', en: 'Belize' },
+  { code: 'CD', name: '刚果（金）', en: 'DR Congo' },
+  { code: 'CF', name: '中非', en: 'Central African Republic' },
+  { code: 'CG', name: '刚果（布）', en: 'Congo' },
+  { code: 'CL', name: '智利', en: 'Chile' },
+  { code: 'CM', name: '喀麦隆', en: 'Cameroon' },
+  { code: 'CO', name: '哥伦比亚', en: 'Colombia' },
+  { code: 'CR', name: '哥斯达黎加', en: 'Costa Rica' },
+  { code: 'CU', name: '古巴', en: 'Cuba' },
+  { code: 'CV', name: '佛得角', en: 'Cape Verde' },
+  { code: 'CW', name: '库拉索', en: 'Curaçao' },
+  { code: 'CY', name: '塞浦路斯', en: 'Cyprus' },
+  { code: 'CZ', name: '捷克', en: 'Czechia' },
+  { code: 'DK', name: '丹麦', en: 'Denmark' },
+  { code: 'DO', name: '多米尼加', en: 'Dominican Republic' },
+  { code: 'DZ', name: '阿尔及利亚', en: 'Algeria' },
+  { code: 'EC', name: '厄瓜多尔', en: 'Ecuador' },
+  { code: 'EE', name: '爱沙尼亚', en: 'Estonia' },
+  { code: 'FI', name: '芬兰', en: 'Finland' },
+  { code: 'GL', name: '格陵兰', en: 'Greenland' },
+  { code: 'HR', name: '克罗地亚', en: 'Croatia' },
+  { code: 'HU', name: '匈牙利', en: 'Hungary' },
+  { code: 'ID', name: '印度尼西亚', en: 'Indonesia' },
+  { code: 'IS', name: '冰岛', en: 'Iceland' },
+  { code: 'JM', name: '牙买加', en: 'Jamaica' },
+  { code: 'LU', name: '卢森堡', en: 'Luxembourg' },
+  { code: 'MC', name: '摩纳哥', en: 'Monaco' },
+  { code: 'MX', name: '墨西哥', en: 'Mexico' },
+  { code: 'MY', name: '马来西亚', en: 'Malaysia' },
+  { code: 'NO', name: '挪威', en: 'Norway' },
+  { code: 'PE', name: '秘鲁', en: 'Peru' },
+  { code: 'PH', name: '菲律宾', en: 'Philippines' },
+  { code: 'PL', name: '波兰', en: 'Poland' },
+  { code: 'PT', name: '葡萄牙', en: 'Portugal' },
+  { code: 'RO', name: '罗马尼亚', en: 'Romania' },
+  { code: 'RS', name: '塞尔维亚', en: 'Serbia' },
+  { code: 'TR', name: '土耳其', en: 'Türkiye' },
+  { code: 'UA', name: '乌克兰', en: 'Ukraine' },
+  { code: 'ZA', name: '南非', en: 'South Africa' },
+];
+
+const BUILTIN_COUNTRY_HOLIDAYS = {
+  CN: [
+    { id: 'cn-new-year', name: '元旦', type: 'festival', month: 1, day: 1, days: 1, note: '新年第一天' },
+    { id: 'cn-spring-festival', name: '春节', type: 'festival', month: 2, day: 10, days: 3, note: '农历新年' },
+    { id: 'cn-lantern', name: '元宵节', type: 'festival', month: 2, day: 24, days: 1, note: '上元赏灯' },
+    { id: 'cn-valentine', name: '情人节', type: 'festival', month: 2, day: 14, days: 1, note: '' },
+    { id: 'cn-womens-day', name: '妇女节', type: 'festival', month: 3, day: 8, days: 1, note: '' },
+    { id: 'cn-qingming', name: '清明节', type: 'festival', month: 4, day: 4, days: 1, note: '春祭踏青' },
+    { id: 'cn-labor-day', name: '劳动节', type: 'festival', month: 5, day: 1, days: 3, note: '' },
+    { id: 'cn-youth-day', name: '青年节', type: 'festival', month: 5, day: 4, days: 1, note: '' },
+    { id: 'cn-childrens-day', name: '儿童节', type: 'festival', month: 6, day: 1, days: 1, note: '' },
+    { id: 'cn-dragon-boat', name: '端午节', type: 'festival', month: 6, day: 10, days: 1, note: '龙舟与角黍' },
+    { id: 'cn-qixi', name: '七夕节', type: 'festival', month: 8, day: 10, days: 1, note: '乞巧祈愿' },
+    { id: 'cn-mid-autumn', name: '中秋节', type: 'festival', month: 9, day: 17, days: 1, note: '团圆望月' },
+    { id: 'cn-teachers-day', name: '教师节', type: 'festival', month: 9, day: 10, days: 1, note: '' },
+    { id: 'cn-national-day', name: '国庆节', type: 'festival', month: 10, day: 1, days: 3, note: '' },
+    { id: 'cn-chongyang', name: '重阳节', type: 'festival', month: 10, day: 11, days: 1, note: '登高祈寿' },
+    { id: 'cn-nye', name: '跨年夜', type: 'festival', month: 12, day: 31, days: 1, note: '' },
+  ],
+  JP: [
+    { id: 'jp-new-year', name: '元日', type: 'festival', month: 1, day: 1, days: 1, note: '新年初詣' },
+    { id: 'jp-coming-of-age', name: '成人の日', type: 'festival', month: 1, day: 12, days: 1, note: '成年礼' },
+    { id: 'jp-setsubun', name: '節分', type: 'festival', month: 2, day: 3, days: 1, note: '撒豆驱邪' },
+    { id: 'jp-national-founding', name: '建国記念の日', type: 'festival', month: 2, day: 11, days: 1, note: '' },
+    { id: 'jp-emperors-birthday', name: '天皇誕生日', type: 'festival', month: 2, day: 23, days: 1, note: '' },
+    { id: 'jp-hinamatsuri', name: 'ひな祭り', type: 'festival', month: 3, day: 3, days: 1, note: '桃花雏祭' },
+    { id: 'jp-spring-equinox', name: '春分の日', type: 'festival', month: 3, day: 20, days: 1, note: '' },
+    { id: 'jp-hanami', name: '花見', type: 'festival', month: 4, day: 1, days: 7, note: '春季赏樱' },
+    { id: 'jp-showa', name: '昭和の日', type: 'festival', month: 4, day: 29, days: 1, note: '黄金周起' },
+    { id: 'jp-constitution', name: '憲法記念日', type: 'festival', month: 5, day: 3, days: 1, note: '黄金周连假' },
+    { id: 'jp-greenery', name: 'みどりの日', type: 'festival', month: 5, day: 4, days: 1, note: '黄金周连假' },
+    { id: 'jp-children', name: 'こどもの日', type: 'festival', month: 5, day: 5, days: 1, note: '鲤鱼旗与菖蒲' },
+    { id: 'jp-tanabata', name: '七夕祭', type: 'festival', month: 7, day: 7, days: 1, note: '短册祈愿' },
+    { id: 'jp-marine-day', name: '海の日', type: 'festival', month: 7, day: 20, days: 1, note: '' },
+    { id: 'jp-hanabi', name: '花火大会', type: 'festival', month: 8, day: 8, days: 1, note: '夏夜花火' },
+    { id: 'jp-mountain-day', name: '山の日', type: 'festival', month: 8, day: 11, days: 1, note: '' },
+    { id: 'jp-obon', name: 'お盆', type: 'festival', month: 8, day: 13, days: 4, note: '盂兰盆连假' },
+    { id: 'jp-respect-aged', name: '敬老の日', type: 'festival', month: 9, day: 21, days: 1, note: '' },
+    { id: 'jp-autumn-equinox', name: '秋分の日', type: 'festival', month: 9, day: 23, days: 1, note: '' },
+    { id: 'jp-sports-day', name: 'スポーツの日', type: 'festival', month: 10, day: 12, days: 1, note: '' },
+    { id: 'jp-halloween', name: 'ハロウィン', type: 'festival', month: 10, day: 31, days: 1, note: '万圣夜' },
+    { id: 'jp-culture-day', name: '文化の日', type: 'festival', month: 11, day: 3, days: 1, note: '学园祭与文化日' },
+    { id: 'jp-shichigosan', name: '七五三', type: 'festival', month: 11, day: 15, days: 1, note: '少儿祈福' },
+    { id: 'jp-labor-thanks', name: '勤労感謝の日', type: 'festival', month: 11, day: 23, days: 1, note: '' },
+    { id: 'jp-christmas', name: 'クリスマス', type: 'festival', month: 12, day: 25, days: 1, note: '圣诞夜' },
+    { id: 'jp-omisoka', name: '大晦日', type: 'festival', month: 12, day: 31, days: 1, note: '除夜之钟' },
+  ],
+  US: [
+    { id: 'us-new-year', name: "New Year's Day", type: 'festival', month: 1, day: 1, days: 1, note: '' },
+    { id: 'us-mlk', name: 'MLK Jr. Day', type: 'festival', month: 1, day: 19, days: 1, note: '' },
+    { id: 'us-valentine', name: "Valentine's Day", type: 'festival', month: 2, day: 14, days: 1, note: '' },
+    { id: 'us-presidents', name: "Presidents' Day", type: 'festival', month: 2, day: 16, days: 1, note: '' },
+    { id: 'us-st-patrick', name: "St. Patrick's Day", type: 'festival', month: 3, day: 17, days: 1, note: '' },
+    { id: 'us-easter', name: 'Easter', type: 'festival', month: 4, day: 5, days: 1, note: '' },
+    { id: 'us-memorial', name: 'Memorial Day', type: 'festival', month: 5, day: 25, days: 1, note: '' },
+    { id: 'us-juneteenth', name: 'Juneteenth', type: 'festival', month: 6, day: 19, days: 1, note: '' },
+    { id: 'us-independence', name: 'Independence Day', type: 'festival', month: 7, day: 4, days: 1, note: '4th of July' },
+    { id: 'us-labor', name: 'Labor Day', type: 'festival', month: 9, day: 7, days: 1, note: '' },
+    { id: 'us-columbus', name: 'Columbus Day', type: 'festival', month: 10, day: 12, days: 1, note: '' },
+    { id: 'us-halloween', name: 'Halloween', type: 'festival', month: 10, day: 31, days: 1, note: '' },
+    { id: 'us-veterans', name: 'Veterans Day', type: 'festival', month: 11, day: 11, days: 1, note: '' },
+    { id: 'us-thanksgiving', name: 'Thanksgiving', type: 'festival', month: 11, day: 26, days: 2, note: '' },
+    { id: 'us-christmas-eve', name: 'Christmas Eve', type: 'festival', month: 12, day: 24, days: 1, note: '' },
+    { id: 'us-christmas', name: 'Christmas', type: 'festival', month: 12, day: 25, days: 1, note: '' },
+    { id: 'us-nye', name: "New Year's Eve", type: 'festival', month: 12, day: 31, days: 1, note: '' },
+  ],
+};
+
+function findCountryInfo(countryCode) {
+  const code = String(countryCode || 'CN').toUpperCase();
+  const alias = {
+    JAPAN: 'JP',
+    CHINA: 'CN',
+    'UNITED-STATES': 'US',
+    'UNITED-KINGDOM': 'GB',
+    'SOUTH-KOREA': 'KR',
+    GERMANY: 'DE',
+    FRANCE: 'FR',
+  }[code] || code;
+  return ALL_NAGER_COUNTRIES.find(c => c.code === alias) || { code: alias, name: alias, en: alias, era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] };
+}
+
+function getCountryPreset(countryCode) {
+  const info = findCountryInfo(countryCode);
+  return {
+    ...info,
+    items: BUILTIN_COUNTRY_HOLIDAYS[info.code] || BUILTIN_COUNTRY_HOLIDAYS.CN || [],
+  };
+}
+
+async function fetchNagerHolidays(countryCode, year = new Date().getFullYear()) {
+  const code = String(countryCode || 'CN').toUpperCase();
+  if (code.startsWith('CUSTOM_')) {
+    return BUILTIN_COUNTRY_HOLIDAYS[code] || [];
+  }
+  try {
+    const res = await hostFetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/${code}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (Array.isArray(data) && data.length) {
+      return data.map((item, idx) => {
+        const parts = String(item.date || '').split('-');
+        const month = Number(parts[1]) || 1;
+        const day = Number(parts[2]) || 1;
+        const name = String(item.localName || item.name || '').trim();
+        const note = item.name && item.name !== item.localName ? String(item.name).trim() : '';
+        return {
+          id: `nager:${code.toLowerCase()}-${month}-${day}-${idx}`,
+          name,
+          type: 'festival',
+          month,
+          day,
+          days: 1,
+          note,
+        };
+      });
+    }
+  } catch (error) {
+    // 降级回退到内置预设
+  }
+  return BUILTIN_COUNTRY_HOLIDAYS[code] || BUILTIN_COUNTRY_HOLIDAYS.CN || [];
+}
+
+// === src/core/calendar.js ===
+// 独立日历业务门面：剧情时间/地点解析（兼容柏宝书）、月历视图、作息/天气/日历提示词
+
+function parseTopFormatLocation(body) {
+  if (typeof body !== 'string' || !body.includes('✧')) return '';
+  const bars = [...body.matchAll(/✧([^✧\r\n]+?[|｜][^✧\r\n]+?)✧/gu)];
+  for (let i = bars.length - 1; i >= 0; i--) {
+    const rawBar = bars[i][1];
+    const parts = rawBar.split(/[|｜]/);
+    if (parts.length >= 2) {
+      let locField = parts[1].trim();
+      if (locField.includes('→')) {
+        const arrowParts = locField.split('→');
+        const dest = arrowParts[arrowParts.length - 1]?.trim();
+        if (dest) locField = dest;
+      }
+      const hierarchy = locField.split(/\s*[-—／/]\s*/);
+      const mainLoc = hierarchy[0]?.trim();
+      if (mainLoc) return mainLoc;
+    }
+  }
+  return '';
+}
+
+function parseLocationHierarchy(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let str = raw.trim();
+  if (str.includes('→')) {
+    const parts = str.split('→');
+    str = parts[parts.length - 1]?.trim() || str;
+  }
+  const hierarchy = str.split(/\s*[-—／/]\s*/);
+  return hierarchy[0]?.trim() || str;
+}
+
+function getBaiBaiBookApi() {
+  return (typeof host !== 'undefined' && host?.STBaiBaiBook)
+    || globalThis.STBaiBaiBook
+    || (typeof window !== 'undefined' ? window.STBaiBaiBook : null);
+}
+
+function readBaiBaiBookLocation(messages = []) {
+  const latest = latestAiFloor(messages)?.message;
+  const directLeaf = latest?.extra?.bbs_leaf;
+  if (directLeaf && typeof directLeaf === 'object') {
+    const loc = directLeaf.locationEnd || directLeaf.delta?.location || directLeaf.locationStart || directLeaf.locationLabel || directLeaf.location;
+    if (typeof loc === 'string' && loc.trim()) return parseLocationHierarchy(loc);
+  }
+
+  const api = getBaiBaiBookApi();
+  if (api) {
+    try {
+      const stateLoc = api.getVar?.('state.location')
+        || api.getSnapshot?.()?.location
+        || api.getSnapshot?.()?.state?.location;
+      if (typeof stateLoc === 'string' && stateLoc.trim()) return parseLocationHierarchy(stateLoc);
+    } catch {}
+    try {
+      const history = api.getInjectedHistory?.() || api.getHistory?.();
+      const nodes = Array.isArray(history?.nodes) ? history.nodes : [];
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const n = nodes[i];
+        const candidate = n?.locationEnd || n?.delta?.location || n?.locationStart || n?.locationLabel || n?.location;
+        if (typeof candidate === 'string' && candidate.trim()) return parseLocationHierarchy(candidate);
+      }
+    } catch {}
+  }
+
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const l = messages[i]?.extra?.bbs_leaf;
+    if (l && typeof l === 'object') {
+      const loc = l.locationEnd || l.delta?.location || l.locationStart || l.locationLabel || l.location;
+      if (typeof loc === 'string' && loc.trim()) return parseLocationHierarchy(loc);
+    }
+  }
+  return '';
+}
+
+function resolveStoryLocation(messages) {
+  if (Array.isArray(messages) && messages.length) {
+    const floor = latestAiFloor(messages);
+    const lastMes = floor?.message?.mes
+      || (typeof messages[messages.length - 1]?.mes === 'string' ? messages[messages.length - 1].mes : '')
+      || '';
+    if (lastMes) {
+      const topLoc = parseTopFormatLocation(lastMes);
+      if (topLoc) return { location: topLoc, source: 'top_format', sourceLabel: '剧情顶部时间栏' };
+
+      const worldMatch = /\[\[WORLD\]\][\s\S]*?location=([^|\]\r\n]+)/iu.exec(lastMes);
+      if (worldMatch?.[1]?.trim()) return { location: parseLocationHierarchy(worldMatch[1].trim()), source: 'world_tag', sourceLabel: '剧情WORLD标签' };
+
+      const tagMatch = /(?:【|\(|\[|`|\b)(?:地点|位置|当前位置|所在位置|Location)\s*[:：=＝]\s*([^】\)\]`\r\n]+)(?:】|\)|\]|`|\b)/iu.exec(lastMes);
+      if (tagMatch?.[1]?.trim()) return { location: parseLocationHierarchy(tagMatch[1].trim()), source: 'story_tag', sourceLabel: '剧情正文标注' };
+    }
+  }
+
+  const bbsLoc = readBaiBaiBookLocation(messages);
+  if (bbsLoc) return { location: bbsLoc, source: 'baibaibook', sourceLabel: '柏宝书' };
+
+  return { location: '', source: 'none', sourceLabel: '' };
+}
+
+function extractRawStoryDate(messages, timeInfo) {
+  let rawDate = (timeInfo?.source === 'story' && timeInfo?.date) ? timeInfo.date : null;
+  let rawWeekday = timeInfo?.source === 'story' ? timeInfo?.weekday : null;
+
+  if (!rawDate) {
+    const lastMes = latestAiFloor(messages)?.message?.mes || '';
+    const bbsMatch = /(?:<bbs_(?:start|end)\b[^>]*>([\s\S]*?)<\/bbs_(?:start|end)>)/iu.exec(lastMes);
+    if (bbsMatch?.[1]?.trim()) rawDate = bbsMatch[1].trim();
+    if (!rawDate) {
+      const textMatch = /(?:【|\(|\[|`|\b)(?:时间|日期|剧情时间|当前时间|Time|Date)\s*[:：=＝]\s*([^】\)\]`\r\n]+)(?:】|\)|\]|`|\b)/iu.exec(lastMes);
+      if (textMatch) rawDate = textMatch[1].trim();
+    }
+  }
+
+  const bbsApi = getBaiBaiBookApi();
+  if (!rawDate && bbsApi) {
+    try {
+      const stateTime = bbsApi.getVar?.('state.time') || bbsApi.getSnapshot?.()?.state?.time;
+      if (typeof stateTime === 'string' && stateTime.trim()) {
+        rawDate = stateTime.trim();
+      } else {
+        const history = bbsApi.getInjectedHistory?.() || bbsApi.getHistory?.();
+        const lastNode = Array.isArray(history?.nodes) ? history.nodes.at(-1) : null;
+        const candidate = lastNode?.timeEnd || lastNode?.timeStart || lastNode?.timeLabel;
+        if (typeof candidate === 'string' && candidate.trim()) rawDate = candidate.trim();
+      }
+    } catch {}
+  }
+
+  return { rawDate, rawWeekday };
+}
+
+function buildWeatherInfo({ calendar, weatherConfig, today, messages, timeInfo }) {
+  if (!weatherConfig?.enabled) return null;
+  const month = today?.month || 1;
+  const day = today?.day || 1;
+  const year = today?.year || new Date().getFullYear();
+  const isAncient = weatherConfig.worldEra === 'ancient' || (weatherConfig.worldEra === 'auto' && Boolean(calendar.era));
+  const era = isAncient ? 'ancient' : 'modern';
+
+  const locInfo = resolveStoryLocation(messages);
+  const loc = locInfo.location || weatherConfig.defaultCity || '';
+  const locSource = locInfo.location ? locInfo.source : (weatherConfig.defaultCity ? 'default_city' : 'none');
+  const locSourceLabel = locInfo.location ? locInfo.sourceLabel : (weatherConfig.defaultCity ? '默认城市' : '');
+
+  const dateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const manual = weatherConfig.weatherOverrides?.[dateKey] || weatherConfig.weatherOverrides?.[`${month}-${day}`];
+
+  let weather = null;
+  if (manual) {
+    weather = {
+      type: manual.type || 'cloudy',
+      cn: manual.cn || '多云',
+      temp: typeof manual.temp === 'number' ? manual.temp : 20,
+      extreme: Boolean(manual.extreme),
+      isManual: true,
+      note: manual.note || '剧情锁定',
+    };
+  } else {
+    const seed = `${dateKey}_${loc}_${weatherConfig.seedSalt || ''}`;
+    weather = rollWeather(month, { seed });
+  }
+
+  weather.location = loc;
+  weather.locationSource = locSource;
+  weather.locationSourceLabel = locSourceLabel;
+  weather.worldEra = era;
+
+  const solarTerm = (weatherConfig.solarTermsEnabled !== false && calendar.kind !== 'custom')
+    ? getSolarTerm(year, month, day)
+    : null;
+  if (solarTerm) weather.solarTerm = solarTerm;
+
+  weather.prompt = formatWeatherPrompt(weather, {
+    worldEra: era,
+    timeStr: timeInfo?.time || '',
+    solarTerm,
+  });
+
+  return weather;
+}
+
+function createCalendarReader({ store }) {
+  function mergeItems(calState) {
+    const disableBuiltin = Boolean(calState?.descriptor?.disableBuiltinFestivals || calState?.disableBuiltin);
+    const customItems = Array.isArray(calState?.items) ? calState.items : [];
+    const deduplicatedBuiltins = (disableBuiltin ? [] : BUILTIN_FESTIVALS)
+      .filter(b => !customItems.some(c => c.id === b.id || (c.name === b.name && c.month === b.month && c.day === b.day)));
+
+    const uniqueCustom = [];
+    const seen = new Set();
+    for (const it of customItems) {
+      const key = `${it.id || ''}|${it.name}|${it.month}|${it.day}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        uniqueCustom.push(it);
+      }
+    }
+    return [...deduplicatedBuiltins, ...uniqueCustom];
+  }
+
+  function buildSource({ fallbackToRealTime = true } = {}) {
+    const calState = store.getCurrentCalendar();
+    const messages = getChatMessages();
+    const timeInfo = readPhoneTime(messages);
+    const desc = calState.descriptor || {};
+    const calendar = { ...defaultGregorianCalendar(), ...desc };
+    if (desc.kind === 'custom') {
+      calendar.kind = 'custom';
+      calendar.id = desc.id || 'custom-calendar';
+    }
+
+    const { rawDate, rawWeekday } = extractRawStoryDate(messages, timeInfo);
+    let today = rawDate ? parseDateString(rawDate, rawWeekday, calendar) : null;
+
+    if (!today && fallbackToRealTime) {
+      if (calendar.kind === 'custom') {
+        today = {
+          year: Number(calendar.currentYear) || 1,
+          month: 1,
+          day: 1,
+          eraLabel: calendar.era || '',
+          weekday: 1,
+        };
+      } else {
+        const now = new Date();
+        today = {
+          year: now.getFullYear(),
+          month: now.getMonth() + 1,
+          day: now.getDate(),
+          eraLabel: '',
+          weekday: now.getDay(),
+        };
+      }
+    }
+
+    if (today && !isValidDay(today, calendar)) {
+      const monthCount = calendar.months?.length || 12;
+      const month = Math.min(Math.max(1, (today.month - 1) % monthCount + 1), monthCount);
+      const maxDays = calendar.months?.[month - 1]?.days || 28;
+      today = { ...today, month, day: Math.min(Math.max(1, today.day), maxDays) };
+    }
+
+    const items = mergeItems(calState);
+    const weekdayReference = (today && Number.isInteger(today.weekday))
+      ? { ...today, weekday: today.weekday }
+      : null;
+
+    const weatherConfig = calState.weatherConfig || defaultWeatherConfig();
+    const weather = buildWeatherInfo({ calendar, weatherConfig, today, messages, timeInfo });
+
+    return { calendar, items, today, weekdayReference, weather };
+  }
+
+  const uiApi = createPhoneCalendarApi({ read: () => buildSource({ fallbackToRealTime: true }) });
+  const ctxApi = createPhoneCalendarApi({ read: () => buildSource({ fallbackToRealTime: false }) });
+
+  return {
+    month(monthOffset = 0) {
+      return uiApi.getPhoneCalendar({ monthOffset });
+    },
+    context(query = '') {
+      return ctxApi.getPhoneCalendarContext({ query });
+    },
+    items() {
+      return mergeItems(store.getCurrentCalendar());
+    },
+    workdayPrompt(messages = null) {
+      const calState = store.getCurrentCalendar();
+      const workdayConfig = calState.workdayConfig;
+      if (!workdayConfig?.enabled) return null;
+      const msgs = messages || getChatMessages();
+      const timeInfo = readPhoneTime(msgs);
+      const desc = calState.descriptor || {};
+      const calendar = { ...defaultGregorianCalendar(), ...desc };
+      const festivals = mergeItems(calState).filter(it => it?.type === 'festival');
+      return resolveWorkdayHolidayPrompt(timeInfo, calendar, workdayConfig, festivals);
+    },
+    weatherPrompt(messages = null) {
+      const calState = store.getCurrentCalendar();
+      const weatherConfig = calState.weatherConfig || defaultWeatherConfig();
+      if (!weatherConfig.enabled) return null;
+      const msgs = messages || getChatMessages();
+      const timeInfo = readPhoneTime(msgs);
+      const desc = calState.descriptor || {};
+      const calendar = { ...defaultGregorianCalendar(), ...desc };
+      const { rawDate, rawWeekday } = extractRawStoryDate(msgs, timeInfo);
+      const parsed = rawDate ? parseDateString(rawDate, rawWeekday, calendar) : null;
+      const today = parsed || {
+        year: new Date().getFullYear(),
+        month: new Date().getMonth() + 1,
+        day: new Date().getDate(),
+      };
+      return buildWeatherInfo({ calendar, weatherConfig, today, messages: msgs, timeInfo });
+    },
+  };
+}
+
+// === src/store.js ===
+// IndexedDB 持久化存储：按角色/群聊隔离日历与天气，全局共享自定义预设、副 API 与注入配置
+
+function openCalDB() {
+  return new Promise((resolve, reject) => {
+    try {
+      const idb = host.indexedDB || window.indexedDB;
+      if (!idb) return reject(new Error('IndexedDB 不可用'));
+      const req = idb.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+          req.result.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+async function idbGet(key) {
+  try {
+    const db = await openCalDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function idbSet(key, val) {
+  try {
+    const db = await openCalDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(val, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.warn('[ST-Calendar] IndexedDB write failed:', err);
+  }
+}
+
+function defaultGlobalState() {
+  return {
+    customPresets: [],
+    aiConfig: {
+      // '__auto__' 自动优先柏宝书/柏宝绘渠道，否则自定义；'__custom__' 独立副 API；'__main__' 跟随主接口；或具体渠道 key
+      channelKey: '__auto__',
+      customApi: {
+        url: '',
+        key: '',
+        model: '',
+        temperature: 0.8,
+        maxTokens: 2048,
+        stream: false,
+      },
+    },
+    injectConfig: {
+      injectCalendar: true,
+      injectWorkday: true,
+      injectWeather: true,
+      depth: 1,
+      position: 1, // 1 = in_chat (ST extension_prompt_types.IN_CHAT)
+    },
+  };
+}
+
+function defaultCalendarRecord() {
+  return {
+    descriptor: {
+      ...defaultGregorianCalendar(),
+      country: 'CN',
+    },
+    items: [],
+    workdayConfig: defaultWorkdayConfig(),
+    weatherConfig: {
+      ...defaultWeatherConfig(),
+      enabled: true,
+      injectPrompt: true,
+    },
+  };
+}
+
+function createCalendarStore() {
+  let globalState = defaultGlobalState();
+  let currentCharKey = getCurrentCharKey();
+  let currentCal = defaultCalendarRecord();
+  const listeners = new Set();
+
+  function emit() {
+    listeners.forEach(fn => {
+      try { fn(); } catch {}
+    });
+  }
+
+  async function loadGlobal() {
+    const saved = await idbGet(STORE_KEY_GLOBAL);
+    if (saved && typeof saved === 'object') {
+      const def = defaultGlobalState();
+      globalState = {
+        customPresets: Array.isArray(saved.customPresets) ? saved.customPresets : [],
+        aiConfig: {
+          ...def.aiConfig,
+          ...(saved.aiConfig || {}),
+          customApi: {
+            ...def.aiConfig.customApi,
+            ...(saved.aiConfig?.customApi || {}),
+          },
+        },
+        injectConfig: {
+          ...def.injectConfig,
+          ...(saved.injectConfig || {}),
+        },
+      };
+    }
+  }
+
+  async function loadForCurrentChar(force = false) {
+    const nextKey = getCurrentCharKey();
+    if (!force && nextKey === currentCharKey && currentCal) {
+      return currentCal;
+    }
+    currentCharKey = nextKey;
+    const saved = await idbGet(`${STORE_KEY_CHAR_PREFIX}${currentCharKey}`);
+    const def = defaultCalendarRecord();
+    if (saved && typeof saved === 'object') {
+      currentCal = {
+        descriptor: { ...def.descriptor, ...(saved.descriptor || {}) },
+        items: Array.isArray(saved.items) ? saved.items : [],
+        workdayConfig: { ...def.workdayConfig, ...(saved.workdayConfig || {}) },
+        weatherConfig: { ...def.weatherConfig, ...(saved.weatherConfig || {}) },
+      };
+    } else {
+      currentCal = def;
+    }
+    emit();
+    return currentCal;
+  }
+
+  async function saveGlobal() {
+    await idbSet(STORE_KEY_GLOBAL, deepClone(globalState));
+    emit();
+  }
+
+  async function saveCurrentChar() {
+    await idbSet(`${STORE_KEY_CHAR_PREFIX}${currentCharKey}`, deepClone(currentCal));
+    emit();
+  }
+
+  return {
+    async init() {
+      await loadGlobal();
+      await loadForCurrentChar(true);
+    },
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    getGlobal() {
+      return globalState;
+    },
+    getCurrentCalendar() {
+      return currentCal;
+    },
+    getCurrentCharKey() {
+      return currentCharKey;
+    },
+    async syncCharacter() {
+      const key = getCurrentCharKey();
+      if (key !== currentCharKey) {
+        await loadForCurrentChar(true);
+      }
+    },
+    async updateAiConfig(patch) {
+      globalState.aiConfig = {
+        ...globalState.aiConfig,
+        ...patch,
+        customApi: {
+          ...globalState.aiConfig.customApi,
+          ...(patch.customApi || {}),
+        },
+      };
+      await saveGlobal();
+    },
+    async updateInjectConfig(patch) {
+      globalState.injectConfig = {
+        ...globalState.injectConfig,
+        ...patch,
+      };
+      await saveGlobal();
+    },
+    async saveEvent(event) {
+      const id = event.id || `cal:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 7)}`;
+      const normalized = {
+        id,
+        name: String(event.name || '未命名事件').trim().slice(0, 40),
+        type: ['festival', 'anniversary', 'todo'].includes(event.type) ? event.type : 'anniversary',
+        month: Math.max(1, Number(event.month) || 1),
+        day: Math.max(1, Number(event.day) || 1),
+        days: Math.max(1, Math.min(365, Number(event.days) || 1)),
+        note: String(event.note || '').trim().slice(0, 140),
+        done: Boolean(event.done),
+      };
+      const idx = currentCal.items.findIndex(it => it.id === id);
+      if (idx >= 0) currentCal.items[idx] = normalized;
+      else currentCal.items.push(normalized);
+      await saveCurrentChar();
+      return normalized;
+    },
+    async deleteEvent(id) {
+      currentCal.items = currentCal.items.filter(it => it.id !== id);
+      await saveCurrentChar();
+    },
+    async toggleTodoDone(id) {
+      const item = currentCal.items.find(it => it.id === id);
+      if (!item) return;
+      item.done = !item.done;
+      await saveCurrentChar();
+    },
+    async updateWorkdayConfig(cfg) {
+      currentCal.workdayConfig = { ...defaultWorkdayConfig(), ...cfg };
+      await saveCurrentChar();
+    },
+    async updateWeatherConfig(cfg) {
+      currentCal.weatherConfig = { ...defaultWeatherConfig(), ...currentCal.weatherConfig, ...cfg };
+      await saveCurrentChar();
+    },
+    async lockWeather(dateKey, lockObj) {
+      const overrides = { ...(currentCal.weatherConfig.weatherOverrides || {}) };
+      overrides[dateKey] = lockObj;
+      currentCal.weatherConfig = { ...currentCal.weatherConfig, weatherOverrides: overrides };
+      await saveCurrentChar();
+    },
+    async unlockWeather(dateKey) {
+      const overrides = { ...(currentCal.weatherConfig.weatherOverrides || {}) };
+      delete overrides[dateKey];
+      currentCal.weatherConfig = { ...currentCal.weatherConfig, weatherOverrides: overrides };
+      await saveCurrentChar();
+    },
+    async rerollWeather() {
+      currentCal.weatherConfig = {
+        ...currentCal.weatherConfig,
+        seedSalt: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      };
+      await saveCurrentChar();
+    },
+    async applyCountryPreset(countryCode, mode = 'merge') {
+      const customFound = globalState.customPresets.find(p => p.id === countryCode);
+      if (customFound) {
+        currentCal.descriptor = deepClone(customFound.descriptor);
+        if (mode === 'replace') {
+          currentCal.items = deepClone(customFound.items || []);
+        } else {
+          const existingNames = new Set(currentCal.items.map(i => `${i.name}|${i.month}|${i.day}`));
+          for (const it of (customFound.items || [])) {
+            const k = `${it.name}|${it.month}|${it.day}`;
+            if (!existingNames.has(k)) currentCal.items.push(deepClone(it));
+          }
+        }
+        await saveCurrentChar();
+        return { name: customFound.name, count: (customFound.items || []).length };
+      }
+
+      const info = findCountryInfo(countryCode);
+      const holidays = await fetchNagerHolidays(countryCode);
+      currentCal.descriptor = {
+        ...defaultGregorianCalendar(),
+        country: info.code,
+        title: `${info.name}公历`,
+        era: info.era || '',
+        weekdays: info.weekdays || ['一', '二', '三', '四', '五', '六', '日'],
+        disableBuiltinFestivals: info.code !== 'CN',
+      };
+      if (mode === 'replace') {
+        currentCal.items = holidays;
+      } else {
+        const existingKeys = new Set(currentCal.items.map(i => `${i.name}|${i.month}|${i.day}`));
+        for (const h of holidays) {
+          const k = `${h.name}|${h.month}|${h.day}`;
+          if (!existingKeys.has(k)) currentCal.items.push(h);
+        }
+      }
+      await saveCurrentChar();
+      return { name: info.name, count: holidays.length };
+    },
+    async applyCustomCalendar(descriptor, presetName = '') {
+      currentCal.descriptor = {
+        ...descriptor,
+        kind: 'custom',
+        id: descriptor.id || `custom:${Date.now().toString(36)}`,
+        disableBuiltinFestivals: true,
+      };
+      currentCal.descriptor.country = currentCal.descriptor.id;
+      if (presetName) {
+        await this.saveCurrentAsPreset(presetName);
+      } else {
+        await saveCurrentChar();
+      }
+    },
+    async saveCurrentAsPreset(name) {
+      const cleanName = String(name || '').trim().slice(0, 30);
+      if (!cleanName) throw new Error('请先输入预设名称');
+      const id = `custom_preset:${Date.now().toString(36)}`;
+      const preset = {
+        id,
+        name: cleanName,
+        descriptor: { ...deepClone(currentCal.descriptor), country: id },
+        items: deepClone(currentCal.items),
+      };
+      globalState.customPresets = [preset, ...globalState.customPresets.filter(p => p.name !== cleanName)];
+      currentCal.descriptor.country = id;
+      await saveGlobal();
+      await saveCurrentChar();
+      return preset;
+    },
+    async deleteCustomPreset(presetId) {
+      globalState.customPresets = globalState.customPresets.filter(p => p.id !== presetId);
+      if (currentCal.descriptor?.country === presetId) {
+        currentCal.descriptor.country = 'CN';
+      }
+      await saveGlobal();
+      await saveCurrentChar();
+    },
+  };
+}
+
+// === src/ai.js ===
+// AI 节日构想与日程推演服务：支持复用柏宝书/柏宝绘副 API、独立自定义副 API 及跟随主接口
+
+const GENERATE_PROXY_URL = '/api/backends/chat-completions/generate';
+const STATUS_PROXY_URL = '/api/backends/chat-completions/status';
+
+const PROMPT_FESTIVAL_CONCEIVE = `[节日构想助手]
+- 功能: 世界观与民俗构想助手（根据世界观设定与要求构想民俗节庆与重要纪念日）。
+- 风格契合: 结合提供的角色卡设定、世界书、正文背景以及用户的设定要求，构想符合该世界观氛围的节日或重要纪念日（如奇幻、赛博朋克、中世纪、现代都市、修仙等），不可脱离背景编造突兀的现实节日。
+- 要素规范: 构想每个节日名称、类型（festival 节日 或 anniversary 纪念日）、月份、日期、持续天数及背景说明。月份请使用数字（1 至该世界观最大月数），天数请勿超过对应月份上限。
+- 输出要求: 只输出合法的 JSON 格式，不要输出任何其他多余文本。
+- JSON 格式: {"festivals":[{"name":"节日名称","type":"festival或anniversary","month":数字月份,"day":数字日期,"days":持续天数,"note":"节日习俗或纪念由来"}]}`;
+
+const PROMPT_SCHEDULE_DEDUCE = `[日程推演助手]
+- 功能: 推演角色与用户接下来几天的日常日程活动安排。
+- 合理推演: 根据角色性格、双方关系、近期对话与当前剧情时间，推演接下来几天合理的日程活动安排。
+- 事项分类: 结合角色职业、生活习惯及当前剧情节奏进行合理安排，涵盖约会、重要提醒、公会任务或工作事务。每个事项包含标题、月份、日期、时间点或时段、地点及备注；日期请根据当前剧情时间合理往后推演。
+- 输出要求: 只输出合法的 JSON 格式，不要输出任何其他多余文本。
+- JSON 格式: {"schedules":[{"title":"日程事项名称","month":数字月份,"day":数字日期,"days":1,"time":"如 上午 10:00 / 晚上","location":"地点或空","note":"事项简短说明"}]}`;
+
+function normalizeBaseUrl(url) {
+  let u = String(url || '').trim().replace(/\/+$/, '');
+  if (!u) return '';
+  if (!/\/v\d+$/.test(u) && !/\/chat\/completions$/.test(u)) u += '/v1';
+  return u.replace(/\/chat\/completions$/, '');
+}
+
+function labelForBaibaiKey(key) {
+  const lower = String(key || '').toLowerCase();
+  if (lower === 'baibai_book') return '柏宝书';
+  if (lower.includes('draw') || lower.includes('paint') || lower.includes('hui') || lower.includes('image')) return '柏宝绘';
+  if (lower.includes('baibai')) return '柏宝系列';
+  return key;
+}
+
+/** 自动发现柏宝书 / 柏宝绘已保存的副 API 渠道 */
+function discoverBaibaiChannels() {
+  const ctx = getStContext();
+  const ext = ctx?.extensionSettings;
+  if (!ext || typeof ext !== 'object') return [];
+  const results = [];
+  const seen = new Set();
+
+  const keys = Object.keys(ext).sort((a, b) => {
+    if (a === 'baibai_book') return -1;
+    if (b === 'baibai_book') return 1;
+    return a.localeCompare(b);
+  });
+
+  for (const key of keys) {
+    if (!/baibai/i.test(key)) continue;
+    const bucket = ext[key];
+    const list = Array.isArray(bucket?.channels) ? bucket.channels : [];
+    const sourceLabel = labelForBaibaiKey(key);
+    for (const ch of list) {
+      if (!ch || typeof ch !== 'object' || !ch.url || !ch.model) continue;
+      const compositeKey = `${key}:${ch.id || `${ch.url}|${ch.model}`}`;
+      if (seen.has(compositeKey)) continue;
+      seen.add(compositeKey);
+      results.push({
+        key: compositeKey,
+        id: String(ch.id || compositeKey),
+        sourceKey: key,
+        sourceLabel,
+        name: String(ch.name || ch.model || '未命名渠道').trim(),
+        url: String(ch.url || '').trim(),
+        apiKey: String(ch.key || '').trim(),
+        model: String(ch.model || '').trim(),
+        temperature: Number.isFinite(Number(ch.temperature)) ? Number(ch.temperature) : 0.8,
+        maxTokens: Number.isFinite(Number(ch.maxTokens)) ? Number(ch.maxTokens) : 2048,
+        stream: Boolean(ch.stream),
+        excludeParams: Array.isArray(ch.excludeParams) ? ch.excludeParams.map(String).filter(Boolean) : [],
+      });
+    }
+  }
+  return results;
+}
+
+function cleanStorySnippet(raw) {
+  let text = String(raw || '');
+  if (!text) return '';
+  const ctx = getStContext();
+  const extraTags = Array.isArray(ctx?.extensionSettings?.baibai_book?.customStripTags)
+    ? ctx.extensionSettings.baibai_book.customStripTags
+    : [];
+  const tags = Array.from(new Set(['think', 'thinking', 'thought', 'thoughts', 'reasoning', 'analysis', ...extraTags]))
+    .map(t => String(t || '').trim().replace(/^<\/?|>$/g, '').replace(/[<>/\\\s.*+?^${}()|[\]]/g, ''))
+    .filter(Boolean);
+  for (const tag of tags) {
+    try {
+      text = text.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}\\s*>`, 'gi'), '');
+    } catch {}
+  }
+  return text.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function parseAiJsonObject(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  const candidate = (fenced ? fenced[1] : text).trim();
+  try {
+    return JSON.parse(candidate);
+  } catch {}
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+    } catch {}
+  }
+  return null;
+}
+
+function extractCompletionContent(data) {
+  if (!data || typeof data !== 'object') return '';
+  const choice = data.choices?.[0];
+  const msg = choice?.message?.content ?? choice?.text ?? data.content ?? '';
+  if (typeof msg === 'string') return msg.trim();
+  if (Array.isArray(msg)) return msg.map(p => (typeof p === 'string' ? p : p?.text || '')).join('').trim();
+  return '';
+}
+
+async function readSseStream(resp) {
+  const reader = resp.body?.getReader?.();
+  if (!reader) {
+    const data = await resp.json().catch(() => null);
+    return extractCompletionContent(data);
+  }
+  const decoder = new TextDecoder();
+  let buf = '';
+  let out = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split('\n');
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t || !t.startsWith('data:')) continue;
+      const payload = t.slice(5).trim();
+      if (payload === '[DONE]') continue;
+      try {
+        const json = JSON.parse(payload);
+        if (json?.error) throw new Error(json.error.message || '接口返回错误');
+        const delta = json?.choices?.[0]?.delta?.content ?? json?.choices?.[0]?.message?.content ?? json?.choices?.[0]?.text;
+        if (typeof delta === 'string') out += delta;
+      } catch (err) {
+        if (err && err.message && !/JSON/i.test(err.message)) throw err;
+      }
+    }
+  }
+  return out.trim();
+}
+
+function createCalendarAiService({ store }) {
+  function resolveChannel() {
+    const aiCfg = store.getGlobal().aiConfig || {};
+    const key = String(aiCfg.channelKey || '__auto__');
+
+    if (key === '__main__') {
+      return { kind: 'main', name: '跟随酒馆主接口' };
+    }
+    if (key === '__custom__') {
+      const c = aiCfg.customApi || {};
+      return {
+        kind: 'proxy',
+        name: c.model ? `独立副 API · ${c.model}` : '独立副 API',
+        url: String(c.url || '').trim(),
+        apiKey: String(c.key || '').trim(),
+        model: String(c.model || '').trim(),
+        temperature: Number.isFinite(Number(c.temperature)) ? Number(c.temperature) : 0.8,
+        maxTokens: Number.isFinite(Number(c.maxTokens)) ? Number(c.maxTokens) : 2048,
+        stream: Boolean(c.stream),
+        excludeParams: [],
+      };
+    }
+
+    const discovered = discoverBaibaiChannels();
+    if (key !== '__auto__') {
+      const found = discovered.find(ch => ch.key === key);
+      if (found) return { kind: 'proxy', ...found };
+    }
+    if (discovered.length > 0) {
+      return { kind: 'proxy', ...discovered[0] };
+    }
+    const c = aiCfg.customApi || {};
+    if (c.url && c.model) {
+      return {
+        kind: 'proxy',
+        name: `独立副 API · ${c.model}`,
+        url: String(c.url || '').trim(),
+        apiKey: String(c.key || '').trim(),
+        model: String(c.model || '').trim(),
+        temperature: Number.isFinite(Number(c.temperature)) ? Number(c.temperature) : 0.8,
+        maxTokens: Number.isFinite(Number(c.maxTokens)) ? Number(c.maxTokens) : 2048,
+        stream: Boolean(c.stream),
+        excludeParams: [],
+      };
+    }
+    return { kind: 'main', name: '跟随酒馆主接口' };
+  }
+
+  async function requestCompletion(messages, overrideChannel = null) {
+    const ctx = getStContext();
+    if (!ctx) throw new Error('SillyTavern 上下文不可用');
+    const channel = overrideChannel || resolveChannel();
+
+    if (channel.kind === 'main') {
+      if (typeof ctx.generateRaw !== 'function') {
+        throw new Error('当前酒馆不支持跟随主接口，请在设置中填写独立副 API 或选用柏宝书渠道');
+      }
+      const promptText = messages.map(m => `${m.role === 'system' ? '[System]\n' : ''}${m.content}`).join('\n\n');
+      const res = await ctx.generateRaw({ prompt: promptText, responseLength: 2048 });
+      const content = String(res || '').trim();
+      if (!content) throw new Error('主接口返回空内容');
+      return content;
+    }
+
+    if (!channel.url || !channel.model) {
+      throw new Error('副 API 接口地址或模型未填写完整，请在「设置 → 接口与注入」中配置');
+    }
+
+    const body = {
+      chat_completion_source: 'openai',
+      reverse_proxy: normalizeBaseUrl(channel.url),
+      proxy_password: channel.apiKey || '',
+      model: channel.model,
+      messages,
+      temperature: Number.isFinite(Number(channel.temperature)) ? Number(channel.temperature) : 0.8,
+      max_tokens: Number.isFinite(Number(channel.maxTokens)) ? Number(channel.maxTokens) : 2048,
+      stream: Boolean(channel.stream),
+    };
+    for (const p of channel.excludeParams || []) {
+      const k = String(p || '').trim();
+      if (k) delete body[k];
+    }
+
+    const headers = typeof ctx.getRequestHeaders === 'function'
+      ? ctx.getRequestHeaders()
+      : { 'Content-Type': 'application/json' };
+
+    const resp = await hostFetch(GENERATE_PROXY_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new Error(`副 API 请求失败 (${resp.status})：${errText.slice(0, 200)}`);
+    }
+    if (body.stream) {
+      const text = await readSseStream(resp);
+      if (!text) throw new Error('流式接口返回空内容');
+      return text;
+    }
+    const data = await resp.json().catch(() => null);
+    if (data?.error) throw new Error(data.error.message || '接口返回错误');
+    const content = extractCompletionContent(data);
+    if (!content) throw new Error('接口返回空内容');
+    return content;
+  }
+
+  function gatherStoryContext() {
+    const ctx = getStContext();
+    const msgs = getChatMessages();
+    const charName = ctx?.name2 || '';
+    const userName = ctx?.name1 || '用户';
+    const charObj = (ctx?.characterId != null && Array.isArray(ctx?.characters))
+      ? ctx.characters[ctx.characterId]
+      : null;
+
+    const charDesc = [
+      charName ? `角色名：${charName}` : '',
+      charObj?.description ? `角色设定：${String(charObj.description).slice(0, 900)}` : '',
+      charObj?.scenario ? `场景设定：${String(charObj.scenario).slice(0, 500)}` : '',
+    ].filter(Boolean).join('\n');
+
+    // 优先读取柏宝书压缩剧情历史
+    let bbsHistory = '';
+    const bbs = getBaiBaiBookApi();
+    if (bbs && typeof bbs.getHistory === 'function') {
+      try {
+        const h = bbs.getHistory({ before: msgs.length });
+        bbsHistory = String(h?.relativeText || h?.text || '').trim().slice(0, 2200);
+      } catch {}
+    }
+
+    // 近期楼层正文
+    const recentFloors = msgs
+      .filter(m => m && !m.is_system && typeof m.mes === 'string' && m.mes.trim())
+      .slice(-6)
+      .map(m => `${m.is_user ? userName : (m.name || charName || '角色')}：${cleanStorySnippet(m.mes).slice(0, 500)}`)
+      .join('\n\n');
+
+    return {
+      charDesc,
+      bbsHistory,
+      recentFloors,
+      userName,
+      charName,
+    };
+  }
+
+  return {
+    discoverChannels: discoverBaibaiChannels,
+    resolveChannel,
+    async fetchModels(url, apiKey) {
+      const ctx = getStContext();
+      if (!ctx) throw new Error('SillyTavern 上下文不可用');
+      if (!url) throw new Error('请先填写副 API 接口地址');
+      const headers = typeof ctx.getRequestHeaders === 'function'
+        ? ctx.getRequestHeaders()
+        : { 'Content-Type': 'application/json' };
+      const resp = await hostFetch(STATUS_PROXY_URL, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          chat_completion_source: 'openai',
+          reverse_proxy: normalizeBaseUrl(url),
+          proxy_password: apiKey || '',
+        }),
+      });
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '');
+        throw new Error(`拉取模型失败 (${resp.status})：${text.slice(0, 140)}`);
+      }
+      const data = await resp.json().catch(() => null);
+      const list = data?.data ?? data?.models ?? [];
+      if (!Array.isArray(list)) return [];
+      return list.map(m => (typeof m === 'string' ? m : m?.id)).filter(Boolean).sort();
+    },
+    async testChannel(overrideChannel = null) {
+      try {
+        const reply = await requestCompletion(
+          [{ role: 'user', content: '请只回复 ok 两个字母。' }],
+          overrideChannel
+        );
+        return { ok: true, message: `连通正常：${reply.slice(0, 40)}` };
+      } catch (err) {
+        return { ok: false, message: err?.message || String(err) };
+      }
+    },
+    async conceiveFestivals({ setting = '', count = 3 } = {}) {
+      const calState = store.getCurrentCalendar();
+      const desc = calState.descriptor || defaultGregorianCalendar();
+      const maxMonths = desc.months?.length || 12;
+      const customItems = calState.items || [];
+      const disableBuiltin = Boolean(desc.disableBuiltinFestivals);
+      const existing = [...(disableBuiltin ? [] : BUILTIN_FESTIVALS), ...customItems]
+        .slice(0, 30)
+        .map(it => `${it.month}月${it.day}日：${it.name}`);
+
+      const storyCtx = gatherStoryContext();
+      const userParts = [
+        storyCtx.charDesc ? `【角色与背景】\n${storyCtx.charDesc}` : '',
+        storyCtx.bbsHistory ? `【柏宝书剧情记忆】\n${storyCtx.bbsHistory}` : '',
+        storyCtx.recentFloors ? `【近期剧情】\n${storyCtx.recentFloors}` : '',
+        `【当前历法】${desc.title || '公历'}（共 ${maxMonths} 个月）`,
+        existing.length ? `【已有节日参考（请勿重复）】\n${existing.join('、')}` : '',
+        setting ? `【用户特别要求/世界观】${setting}` : '',
+        `请构想 ${Math.max(1, Math.min(8, Number(count) || 3))} 个契合世界观的节日或纪念日，只返回 JSON。`,
+      ].filter(Boolean).join('\n\n');
+
+      const reply = await requestCompletion([
+        { role: 'system', content: PROMPT_FESTIVAL_CONCEIVE },
+        { role: 'user', content: userParts },
+      ]);
+      const parsed = parseAiJsonObject(reply);
+      const festivals = Array.isArray(parsed?.festivals) ? parsed.festivals : [];
+      return festivals.map((item, idx) => ({
+        id: `ai:festival:${Date.now().toString(36)}:${idx}`,
+        name: String(item.name || '未命名节日').trim(),
+        type: item.type === 'anniversary' ? 'anniversary' : 'festival',
+        month: Math.min(maxMonths, Math.max(1, Number(item.month) || 1)),
+        day: Math.min(31, Math.max(1, Number(item.day) || 1)),
+        days: Math.max(1, Number(item.days) || 1),
+        note: String(item.note || '').trim(),
+        selected: true,
+      }));
+    },
+    async deduceSchedules({ days = 3, focus = '全部' } = {}) {
+      const calState = store.getCurrentCalendar();
+      const desc = calState.descriptor || defaultGregorianCalendar();
+      const maxMonths = desc.months?.length || 12;
+      const msgs = getChatMessages();
+      const timeInfo = readPhoneTime(msgs);
+      const now = new Date();
+      const currentDateStr = timeInfo?.date || `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`;
+
+      const storyCtx = gatherStoryContext();
+      const userParts = [
+        storyCtx.charDesc ? `【角色与背景】\n${storyCtx.charDesc}` : '',
+        storyCtx.bbsHistory ? `【柏宝书剧情记忆】\n${storyCtx.bbsHistory}` : '',
+        storyCtx.recentFloors ? `【近期剧情】\n${storyCtx.recentFloors}` : '',
+        `【当前剧情时间】${currentDateStr}${timeInfo?.time ? ` ${timeInfo.time}` : ''}`,
+        `【推演要求】推演接下来 ${Math.max(1, Math.min(14, Number(days) || 3))} 天的日程，重点偏好：${focus || '全部'}。只返回 JSON。`,
+      ].filter(Boolean).join('\n\n');
+
+      const reply = await requestCompletion([
+        { role: 'system', content: PROMPT_SCHEDULE_DEDUCE },
+        { role: 'user', content: userParts },
+      ]);
+      const parsed = parseAiJsonObject(reply);
+      const schedules = Array.isArray(parsed?.schedules) ? parsed.schedules : [];
+      return schedules.map((item, idx) => ({
+        id: `ai:schedule:${Date.now().toString(36)}:${idx}`,
+        title: String(item.title || '行程安排').trim(),
+        type: 'todo',
+        month: Math.min(maxMonths, Math.max(1, Number(item.month) || 1)),
+        day: Math.min(31, Math.max(1, Number(item.day) || 1)),
+        time: String(item.time || '').trim(),
+        location: String(item.location || '').trim(),
+        note: String(item.note || '').trim(),
+        days: Math.max(1, Number(item.days) || 1),
+        selected: true,
+      }));
+    },
+  };
+}
+
+// === src/inject.js ===
+// 对话上下文自动注入：通过 ST 原生 setExtensionPrompt 注入日历线索、作息与天气提示
+
+function createPromptInjector({ store, calendarReader }) {
+  function syncPrompts() {
+    const ctx = getStContext();
+    if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
+
+    const cfg = store.getGlobal().injectConfig || {};
+    const depth = Number.isFinite(Number(cfg.depth)) ? Number(cfg.depth) : 1;
+    const position = Number.isFinite(Number(cfg.position)) ? Number(cfg.position) : 1;
+
+    // 1. 日历线索
+    let calText = '';
+    if (cfg.injectCalendar) {
+      try {
+        const calCtx = calendarReader.context('');
+        if (Array.isArray(calCtx?.events) && calCtx.events.length) {
+          const lines = calCtx.events.map(e => formatCalendarEventPromptLine(e)).filter(Boolean);
+          if (lines.length) calText = `[日历线索：\n${lines.join('\n')}\n]`;
+        }
+      } catch {}
+    }
+    ctx.setExtensionPrompt(PROMPT_KEY_CALENDAR, calText, position, depth);
+
+    // 2. 作息/节假日提示
+    let workdayText = '';
+    if (cfg.injectWorkday) {
+      try {
+        const w = calendarReader.workdayPrompt();
+        if (w?.prompt) workdayText = `[作息与节假日：\n${w.prompt}\n]`;
+      } catch {}
+    }
+    ctx.setExtensionPrompt(PROMPT_KEY_WORKDAY, workdayText, position, depth);
+
+    // 3. 环境天气提示
+    let weatherText = '';
+    if (cfg.injectWeather) {
+      try {
+        const we = calendarReader.weatherPrompt();
+        if (we?.prompt) weatherText = `[当前环境天气：\n${we.prompt}\n]`;
+      } catch {}
+    }
+    ctx.setExtensionPrompt(PROMPT_KEY_WEATHER, weatherText, position, depth);
+  }
+
+  function bindEvents() {
+    const ctx = getStContext();
+    const es = ctx?.eventSource;
+    const ev = ctx?.event_types || {};
+    if (!es || typeof es.on !== 'function') return;
+
+    const onChatChanged = async () => {
+      await store.syncCharacter();
+      syncPrompts();
+    };
+    const onMessageChanged = () => {
+      syncPrompts();
+    };
+
+    const chatEvents = [ev.CHAT_CHANGED].filter(Boolean);
+    const msgEvents = [
+      ev.MESSAGE_RECEIVED,
+      ev.MESSAGE_SENT,
+      ev.MESSAGE_SWIPED,
+      ev.MESSAGE_EDITED,
+      ev.MESSAGE_DELETED,
+      ev.GENERATION_STARTED,
+    ].filter(Boolean);
+
+    chatEvents.forEach(name => es.on(name, onChatChanged));
+    msgEvents.forEach(name => es.on(name, onMessageChanged));
+
+    onDispose(() => {
+      if (typeof es.removeListener === 'function') {
+        chatEvents.forEach(name => es.removeListener(name, onChatChanged));
+        msgEvents.forEach(name => es.removeListener(name, onMessageChanged));
+      } else if (typeof es.off === 'function') {
+        chatEvents.forEach(name => es.off(name, onChatChanged));
+        msgEvents.forEach(name => es.off(name, onMessageChanged));
+      }
+    });
+  }
+
+  return {
+    syncPrompts,
+    bindEvents,
+  };
+}
+
+// === src/ui/icons.js ===
+// 零原生 Emoji 纯 SVG 图标库（UI 图标 + 天气图标）
+
+function uiIcon(name) {
+  const icons = {
+    calendar: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2.5"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+    sparkles: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 3v3M20.5 4.5h-3M5 17v2.5M6.25 18.25h-2.5"/></svg>',
+    tuning: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>',
+    close: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+    prev: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+    next: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+    check: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
+  };
+  return icons[name] || '';
+}
+
+function weatherSvgIcon(type) {
+  const t = String(type || 'sunny');
+  if (t === 'sunny' || t === 'sunny_hot') {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  }
+  if (t === 'partly_cloudy') {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v2M4.93 4.93l1.41 1.41M20 12h2M17.66 6.34l1.41-1.41"/><path d="M16 12a4 4 0 0 0-7.46-2"/><path d="M7 19h10a4 4 0 0 0 0-8h-1.26A6 6 0 1 0 7 19z"/></svg>';
+  }
+  if (t === 'cloudy' || t === 'overcast') {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.7 8.5 4.5 4.5 0 0 0 6.5 19z"/></svg>';
+  }
+  if (t === 'thunderstorm') {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 16h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7 7.2 4 4 0 0 0 6.5 16z"/><path d="M13 13l-2.5 5H13l-1.5 4"/></svg>';
+  }
+  if (t.includes('rain') || t.includes('drizzle') || t === 'sleet') {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 15h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7 6.2 4 4 0 0 0 6.5 15z"/><path d="M8 19l-1 2M12 19l-1 2M16 19l-1 2"/></svg>';
+  }
+  if (t.includes('snow')) {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 15h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7 6.2 4 4 0 0 0 6.5 15z"/><path d="M8 19h.01M12 19h.01M16 19h.01M10 21h.01M14 21h.01"/></svg>';
+  }
+  if (t === 'foggy' || t === 'windy') {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h13a3 3 0 1 0-3-3"/><path d="M3 14h16a3 3 0 1 1-3 3"/><path d="M3 18h9"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>';
+}
+
+// === src/ui/styles.js ===
+// SmartTheme 自适应样式：防透底、手机端 100dvh 锁死、屏蔽 ST 复选框伪元素
+
+function injectCalendarStyles() {
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = `
+#${ROOT_ID} {
+  --stc-bg: rgb(from var(--SmartThemeChatTintColor, #1a1b20) r g b / 0.96);
+  --stc-surface: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 7%, transparent);
+  --stc-surface-2: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 12%, transparent);
+  --stc-border: color-mix(in srgb, var(--SmartThemeBorderColor, #6b7280) 38%, transparent);
+  --stc-text: var(--SmartThemeBodyColor, #e5e7eb);
+  --stc-muted: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 62%, transparent);
+  --stc-accent: var(--SmartThemeQuoteColor, #c89b6d);
+  --stc-danger: #e05d5d;
+  --stc-festival: #d97757;
+  --stc-anniversary: #c46fa0;
+  --stc-todo: #5a9bd5;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  z-index: 2147482000 !important;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  padding: env(safe-area-inset-top, 12px) 12px env(safe-area-inset-bottom, 12px) 12px;
+  box-sizing: border-box;
+  font-family: var(--mainFontFamily, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  color: var(--stc-text);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+#${ROOT_ID}.is-open {
+  display: flex;
+  opacity: 1;
+}
+
+#${ROOT_ID} * {
+  box-sizing: border-box;
+}
+
+#${ROOT_ID} input[type="checkbox"]::before,
+#${ROOT_ID} input[type="checkbox"]:checked::before {
+  content: none !important;
+  display: none !important;
+}
+
+.stc-shell {
+  width: min(560px, 100%);
+  max-height: min(86dvh, 780px);
+  background: var(--stc-bg);
+  border: 1px solid var(--stc-border);
+  border-radius: 16px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+@media (max-width: 720px) {
+  #${ROOT_ID} {
+    padding: 0;
+  }
+  .stc-shell {
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+
+.stc-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--stc-border);
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.stc-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.stc-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stc-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.stc-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--stc-surface);
+  color: var(--stc-text);
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.stc-icon-btn:hover {
+  background: var(--stc-surface-2);
+  border-color: var(--stc-border);
+}
+
+.stc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--stc-border);
+  background: var(--stc-surface);
+  color: var(--stc-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+.stc-btn:hover {
+  background: var(--stc-surface-2);
+}
+.stc-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.stc-btn-primary {
+  background: var(--stc-accent);
+  border-color: var(--stc-accent);
+  color: #fff;
+}
+.stc-btn-primary:hover {
+  opacity: 0.9;
+  background: var(--stc-accent);
+}
+.stc-btn-danger {
+  color: var(--stc-danger);
+  border-color: color-mix(in srgb, var(--stc-danger) 45%, transparent);
+}
+.stc-btn-sm {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.stc-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px 20px;
+  scrollbar-width: thin;
+}
+
+.stc-month-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.stc-month-center {
+  text-align: center;
+}
+.stc-month-center small {
+  display: block;
+  font-size: 11px;
+  color: var(--stc-muted);
+}
+.stc-month-center h2 {
+  margin: 2px 0 0;
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.stc-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--stc-cols, 7), minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 14px;
+}
+.stc-weekday {
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--stc-muted);
+  padding: 4px 0;
+  font-weight: 500;
+}
+.stc-day {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--stc-surface);
+  color: var(--stc-text);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 4px 2px;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.stc-day:hover {
+  background: var(--stc-surface-2);
+}
+.stc-day.is-today {
+  border-color: var(--stc-accent);
+  font-weight: 700;
+}
+.stc-day.is-selected {
+  background: var(--stc-accent);
+  color: #fff;
+  border-color: var(--stc-accent);
+}
+.stc-dots {
+  display: flex;
+  gap: 3px;
+  margin-top: 3px;
+  min-height: 5px;
+}
+.stc-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.stc-dot.festival { background: var(--stc-festival); }
+.stc-dot.anniversary { background: var(--stc-anniversary); }
+.stc-dot.todo { background: var(--stc-todo); }
+.stc-day.is-selected .stc-dot { background: #fff; }
+
+.stc-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 0 10px;
+  border-top: 1px solid var(--stc-border);
+}
+.stc-detail-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.stc-detail-date {
+  font-size: 14px;
+  font-weight: 600;
+}
+.stc-weather-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--stc-border);
+  background: var(--stc-surface);
+  color: var(--stc-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.stc-weather-pill:hover {
+  background: var(--stc-surface-2);
+}
+
+.stc-events {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.stc-empty {
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--stc-muted);
+  padding: 18px 8px;
+  background: var(--stc-surface);
+  border-radius: 10px;
+}
+.stc-event {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--stc-surface);
+  border: 1px solid var(--stc-border);
+}
+.stc-event.is-done {
+  opacity: 0.62;
+}
+.stc-event.is-done h3 {
+  text-decoration: line-through;
+}
+.stc-event-bar {
+  width: 4px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  background: var(--stc-accent);
+}
+.stc-event.festival .stc-event-bar { background: var(--stc-festival); }
+.stc-event.anniversary .stc-event-bar { background: var(--stc-anniversary); }
+.stc-event.todo .stc-event-bar { background: var(--stc-todo); }
+
+.stc-event-body {
+  flex: 1;
+  min-width: 0;
+}
+.stc-event-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.stc-event-top h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  word-break: break-word;
+}
+.stc-event-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.stc-tag {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--stc-surface-2);
+  color: var(--stc-muted);
+}
+.stc-event-date {
+  display: block;
+  font-size: 11.5px;
+  color: var(--stc-muted);
+  margin-top: 3px;
+}
+.stc-event-note {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--stc-text);
+  opacity: 0.9;
+}
+
+/* 表单与子弹窗 */
+.stc-card {
+  background: var(--stc-surface);
+  border: 1px solid var(--stc-border);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.stc-label {
+  display: block;
+  font-size: 12px;
+  color: var(--stc-muted);
+  margin: 8px 0 4px;
+}
+.stc-input,
+.stc-select,
+.stc-textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--stc-border);
+  background: color-mix(in srgb, var(--stc-bg) 82%, #000 18%);
+  color: var(--stc-text);
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+}
+.stc-input:focus,
+.stc-select:focus,
+.stc-textarea:focus {
+  border-color: var(--stc-accent);
+}
+.stc-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 8px;
+}
+.stc-row-flex {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.stc-switch {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--stc-accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.stc-submodal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.54);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  z-index: 20;
+}
+.stc-submodal {
+  width: min(480px, 100%);
+  max-height: 92%;
+  background: var(--stc-bg);
+  border: 1px solid var(--stc-border);
+  border-radius: 14px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.stc-submodal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--stc-border);
+}
+.stc-submodal-body {
+  padding: 12px;
+  overflow-y: auto;
+  flex: 1;
+}
+.stc-tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.stc-tab {
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--stc-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.stc-tab.is-active {
+  background: var(--stc-surface-2);
+  border-color: var(--stc-border);
+  color: var(--stc-text);
+}
+
+.stc-pill-group {
+  display: flex;
+  gap: 4px;
+}
+.stc-day-pill {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0;
+  border-radius: 7px;
+  border: 1px solid var(--stc-border);
+  background: var(--stc-surface);
+  color: var(--stc-text);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: center;
+}
+.stc-day-pill.is-active {
+  background: var(--stc-accent);
+  border-color: var(--stc-accent);
+  color: #fff;
+}
+
+.stc-ai-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--stc-surface);
+  border: 1px solid var(--stc-border);
+  margin-top: 8px;
+}
+.stc-ai-item-info {
+  flex: 1;
+  min-width: 0;
+}
+.stc-ai-item-info p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--stc-muted);
+}
+
+.stc-divider {
+  margin: 12px 0;
+  border: none;
+  border-top: 1px dashed var(--stc-border);
+}
+.stc-hint {
+  font-size: 11.5px;
+  color: var(--stc-muted);
+  line-height: 1.45;
+}
+`;
+  doc.head.appendChild(style);
+}
+
+// === src/ui/panel.js ===
+// 独立日历面板 UI 与事件交互
+
+function createCalendarPanel({ store, calendarReader, aiService, injector }) {
+  injectCalendarStyles();
+
+  let root = doc.getElementById(ROOT_ID);
+  if (!root) {
+    root = doc.createElement('div');
+    root.id = ROOT_ID;
+    doc.body.appendChild(root);
+  }
+
+  // 防冒泡退出 ST 扩展抽屉
+  ['pointerdown', 'mousedown', 'touchstart', 'click'].forEach(ev => {
+    root.addEventListener(ev, e => e.stopPropagation(), { signal: rootAbort.signal });
+  });
+
+  const ui = {
+    open: false,
+    monthOffset: 0,
+    selectedDay: null,
+    formOpen: false,
+    draft: null,
+    settingsOpen: false,
+    settingsTab: 'api', // 'api' | 'weather' | 'workday' | 'presets' | 'custom'
+    aiOpen: false,
+    aiTab: 'festivals',
+    aiSetting: '',
+    aiCount: 3,
+    aiDays: 3,
+    aiFocus: '全部',
+    aiFestivals: [],
+    aiSchedules: [],
+    aiBusy: false,
+    weatherModalOpen: false,
+    fetchedModels: [],
+    fetchingModels: false,
+    testingApi: false,
+    confirmModal: null, // { title, message, onConfirm }
+  };
+
+  function getActiveMonth() {
+    return calendarReader.month(ui.monthOffset);
+  }
+
+  function renderSettingsModal(calState, calendar, weatherInfo) {
+    if (!ui.settingsOpen) return '';
+    const tab = ui.settingsTab || 'api';
+    const globalState = store.getGlobal();
+    const aiCfg = globalState.aiConfig || {};
+    const customApi = aiCfg.customApi || {};
+    const injectCfg = globalState.injectConfig || {};
+    const channels = aiService.discoverChannels();
+    const activeChannel = aiService.resolveChannel();
+
+    const calDesc = calState.descriptor || {};
+    const currentCountry = String(calDesc.country || 'CN');
+    const customPresets = globalState.customPresets || [];
+    const isCustomSelected = currentCountry.startsWith('custom_preset:') || currentCountry.startsWith('custom:');
+
+    const workdayConfig = calState.workdayConfig || defaultWorkdayConfig();
+    const configuredWorkdays = new Set(Array.isArray(workdayConfig.workdays) ? workdayConfig.workdays : [1, 2, 3, 4, 5]);
+    const cycle = Number(calDesc.weekdayCycle || 7);
+    const weekdayLabels = cycle === 7
+      ? [{ id: 1, name: '周一' }, { id: 2, name: '周二' }, { id: 3, name: '周三' }, { id: 4, name: '周四' }, { id: 5, name: '周五' }, { id: 6, name: '周六' }, { id: 0, name: '周日' }]
+      : Array.from({ length: cycle }, (_, i) => ({ id: i + 1, name: calDesc.weekdays?.[i] ? `第${calDesc.weekdays[i]}日` : `第${i + 1}天` }));
+    const timeSlots = Array.isArray(workdayConfig.timeSlots) ? workdayConfig.timeSlots : [];
+
+    const weatherConfig = calState.weatherConfig || defaultWeatherConfig();
+    const ancientLocationMap = Array.isArray(weatherConfig.ancientLocationMap) ? weatherConfig.ancientLocationMap : [];
+
+    const selectedObj = calendar?.days?.find(d => d.day === ui.selectedDay);
+    const tDay = selectedObj?.day || ui.selectedDay || calendar?.today?.day || 1;
+    const tMonth = calendar?.month || 1;
+    const tYear = calendar?.year || new Date().getFullYear();
+    const tKey = `${tYear}-${String(tMonth).padStart(2, '0')}-${String(tDay).padStart(2, '0')}`;
+    const curLock = weatherConfig.weatherOverrides?.[tKey] || weatherConfig.weatherOverrides?.[`${tMonth}-${tDay}`];
+
+    let bodyHtml = '';
+
+    if (tab === 'api') {
+      const showCustomFields = aiCfg.channelKey === '__custom__' || (aiCfg.channelKey === '__auto__' && channels.length === 0);
+      bodyHtml = `
+        <div class="stc-hint" style="margin-bottom:8px;">
+          当前生效渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong>
+          ${getBaiBaiBookApi() ? ' · 已检测到柏宝书（自动联动时间、地点与剧情记忆）' : ''}
+        </div>
+
+        <label class="stc-label" for="stc-ai-channel">AI 构想 / 推演接口渠道</label>
+        <select id="stc-ai-channel" class="stc-select">
+          <option value="__auto__" ${aiCfg.channelKey === '__auto__' ? 'selected' : ''}>自动选择（优先柏宝书/柏宝绘，其次独立副 API）</option>
+          ${channels.length ? `
+            <optgroup label="已自动发现的柏宝书 / 柏宝绘渠道">
+              ${channels.map(ch => `
+                <option value="${escapeHtml(ch.key)}" ${aiCfg.channelKey === ch.key ? 'selected' : ''}>[${escapeHtml(ch.sourceLabel)}] ${escapeHtml(ch.name)} (${escapeHtml(ch.model)})</option>
+              `).join('')}
+            </optgroup>
+          ` : ''}
+          <option value="__custom__" ${aiCfg.channelKey === '__custom__' ? 'selected' : ''}>独立副 API（手动填写下方参数）</option>
+          <option value="__main__" ${aiCfg.channelKey === '__main__' ? 'selected' : ''}>跟随酒馆主接口（generateRaw）</option>
+        </select>
+
+        <div id="stc-custom-api-box" style="margin-top:10px; ${showCustomFields ? '' : 'opacity:0.75;'}">
+          <label class="stc-label" for="stc-api-url">独立副 API 地址（OpenAI 兼容，如 https://api.xxx.com/v1）</label>
+          <input id="stc-api-url" class="stc-input" type="text" placeholder="https://api.openai.com/v1" value="${escapeHtml(customApi.url || '')}">
+
+          <label class="stc-label" for="stc-api-key">API Key</label>
+          <input id="stc-api-key" class="stc-input" type="password" placeholder="sk-..." value="${escapeHtml(customApi.key || '')}">
+
+          <label class="stc-label" for="stc-api-model">模型名称</label>
+          <div style="display:flex; gap:6px;">
+            <input id="stc-api-model" class="stc-input" type="text" placeholder="例如 gemini-2.5-flash / gpt-4o-mini" value="${escapeHtml(customApi.model || '')}" list="stc-model-datalist" style="flex:1;">
+            <datalist id="stc-model-datalist">
+              ${ui.fetchedModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+            </datalist>
+            <button type="button" class="stc-btn stc-btn-sm" data-action="fetch-models" ${ui.fetchingModels ? 'disabled' : ''}>${ui.fetchingModels ? '拉取中...' : '拉取模型'}</button>
+          </div>
+
+          <div class="stc-row" style="margin-top:6px;">
+            <div>
+              <label class="stc-label" for="stc-api-temp">温度</label>
+              <input id="stc-api-temp" class="stc-input" type="number" step="0.1" min="0" max="2" inputmode="decimal" value="${customApi.temperature ?? 0.8}">
+            </div>
+            <div>
+              <label class="stc-label" for="stc-api-tokens">最大回复 Token</label>
+              <input id="stc-api-tokens" class="stc-input" type="number" min="256" max="16384" inputmode="numeric" value="${customApi.maxTokens ?? 2048}">
+            </div>
+          </div>
+        </div>
+
+        <div class="stc-row-flex" style="margin-top:10px;">
+          <button type="button" class="stc-btn stc-btn-sm" data-action="test-api" ${ui.testingApi ? 'disabled' : ''}>${ui.testingApi ? '测试中...' : '测试当前渠道连通性'}</button>
+          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-api-inject">保存接口与注入配置</button>
+        </div>
+
+        <hr class="stc-divider">
+        <div style="font-size:13px; font-weight:600; margin-bottom:8px;">主对话上下文自动注入</div>
+
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <div>
+            <div style="font-size:12.5px;">注入日历线索（节日 / 纪念日 / 多日行程）</div>
+            <div class="stc-hint">自动将近期日历事件注入主对话上下文</div>
+          </div>
+          <input id="stc-inj-cal" type="checkbox" class="stc-switch" ${injectCfg.injectCalendar ? 'checked' : ''}>
+        </div>
+
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <div>
+            <div style="font-size:12.5px;">注入作息与节假日感知</div>
+            <div class="stc-hint">结合剧情时间与工作日/休息日配置注入状态</div>
+          </div>
+          <input id="stc-inj-workday" type="checkbox" class="stc-switch" ${injectCfg.injectWorkday ? 'checked' : ''}>
+        </div>
+
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <div>
+            <div style="font-size:12.5px;">注入当前环境天气与节气</div>
+            <div class="stc-hint">结合地点、季节或剧情锁定天气注入环境描述</div>
+          </div>
+          <input id="stc-inj-weather" type="checkbox" class="stc-switch" ${injectCfg.injectWeather ? 'checked' : ''}>
+        </div>
+
+        <div class="stc-row">
+          <div>
+            <label class="stc-label" for="stc-inj-depth">注入深度（Depth）</label>
+            <input id="stc-inj-depth" class="stc-input" type="number" min="0" max="20" inputmode="numeric" value="${injectCfg.depth ?? 1}">
+          </div>
+          <div>
+            <label class="stc-label" for="stc-inj-pos">注入位置</label>
+            <select id="stc-inj-pos" class="stc-select">
+              <option value="1" ${Number(injectCfg.position ?? 1) === 1 ? 'selected' : ''}>聊天记录内（In-Chat @ Depth）</option>
+              <option value="0" ${Number(injectCfg.position) === 0 ? 'selected' : ''}>主提示词后（After Main）</option>
+            </select>
+          </div>
+        </div>
+      `;
+    } else if (tab === 'weather') {
+      bodyHtml = `
+        <div class="stc-row-flex" style="padding-bottom:8px; border-bottom:1px dashed var(--stc-border);">
+          <div>
+            <div style="font-size:13px; font-weight:600;">启用环境天气</div>
+            <div class="stc-hint">支持现实气象与古代/架空四季模拟</div>
+          </div>
+          <input id="stc-we-enabled" type="checkbox" class="stc-switch" ${weatherConfig.enabled ? 'checked' : ''}>
+        </div>
+
+        <div class="stc-card" style="margin-top:10px; padding:8px 10px;">
+          <div class="stc-row-flex">
+            <span class="stc-hint">当前识别地点：<strong style="color:var(--stc-text);">${escapeHtml(weatherInfo?.location || weatherConfig.defaultCity || '未识别')}</strong></span>
+            <span class="stc-tag">${escapeHtml(weatherInfo?.locationSourceLabel ? `来源：${weatherInfo.locationSourceLabel}` : (weatherConfig.defaultCity ? '来源：默认城市' : '未定位'))}</span>
+          </div>
+        </div>
+
+        <div class="stc-row">
+          <div>
+            <label class="stc-label" for="stc-we-era">时代与文风</label>
+            <select id="stc-we-era" class="stc-select">
+              <option value="auto" ${weatherConfig.worldEra === 'auto' ? 'selected' : ''}>自动（随历法纪元）</option>
+              <option value="modern" ${weatherConfig.worldEra === 'modern' ? 'selected' : ''}>现代模式（具体气温）</option>
+              <option value="ancient" ${weatherConfig.worldEra === 'ancient' ? 'selected' : ''}>古代模式（节气物候古辞）</option>
+            </select>
+          </div>
+          <div>
+            <label class="stc-label" for="stc-we-city">默认城市</label>
+            <input id="stc-we-city" class="stc-input" type="text" placeholder="未解析到地点时使用" value="${escapeHtml(weatherConfig.defaultCity || '北京')}">
+          </div>
+        </div>
+
+        <div class="stc-row" style="margin-top:6px;">
+          <div>
+            <label class="stc-label" for="stc-we-continuity">天气连续性 (%)</label>
+            <input id="stc-we-continuity" class="stc-input" type="number" min="0" max="100" inputmode="numeric" value="${weatherConfig.continuity ?? 80}">
+          </div>
+          <div style="display:flex; align-items:flex-end; padding-bottom:6px;">
+            <label class="stc-row-flex" style="width:100%; cursor:pointer;">
+              <span style="font-size:12.5px;">二十四节气感知</span>
+              <input id="stc-we-solar" type="checkbox" class="stc-switch" ${weatherConfig.solarTermsEnabled !== false ? 'checked' : ''}>
+            </label>
+          </div>
+        </div>
+
+        <hr class="stc-divider">
+        <div class="stc-row-flex" style="margin-bottom:6px;">
+          <div>
+            <div style="font-size:12.5px; font-weight:600;">剧情锁天气（${tMonth}月${tDay}日）</div>
+            <div class="stc-hint">针对当前选中日期强制固定天气与气温</div>
+          </div>
+          ${curLock ? `<button type="button" class="stc-btn stc-btn-sm stc-btn-danger" data-action="unlock-weather" data-date="${escapeHtml(tKey)}">解除锁定</button>` : ''}
+        </div>
+        ${curLock ? `
+          <div class="stc-card" style="padding:7px 10px; display:flex; align-items:center; gap:6px; font-size:12.5px;">
+            ${uiIcon('lock')}
+            <span>已锁定：${escapeHtml(curLock.cn)} ${curLock.temp}°C</span>
+          </div>
+        ` : `
+          <div style="display:flex; gap:6px; align-items:center;">
+            <select id="stc-we-lock-type" class="stc-select" style="flex:1;">
+              <option value="sunny">晴朗</option>
+              <option value="partly_cloudy">晴间多云</option>
+              <option value="cloudy">多云</option>
+              <option value="overcast">阴天</option>
+              <option value="light_rain">小雨</option>
+              <option value="moderate_rain">中雨</option>
+              <option value="heavy_rain">大雨（极端）</option>
+              <option value="thunderstorm">雷阵雨</option>
+              <option value="light_snow">小雪</option>
+              <option value="heavy_snow">大暴雪（极端）</option>
+              <option value="sunny_hot">酷热烈日</option>
+              <option value="foggy">晨雾弥漫</option>
+            </select>
+            <input id="stc-we-lock-temp" class="stc-input" type="number" inputmode="numeric" value="20" style="width:68px;">
+            <button type="button" class="stc-btn stc-btn-sm" data-action="lock-weather" data-date="${escapeHtml(tKey)}">锁定此日</button>
+          </div>
+        `}
+
+        <hr class="stc-divider">
+        <label class="stc-label">自定义古地名映射（古地名 → 现代城市）</label>
+        <div style="display:flex; gap:6px;">
+          <input id="stc-we-map-from" class="stc-input" type="text" placeholder="如：江东">
+          <input id="stc-we-map-to" class="stc-input" type="text" placeholder="如：南京">
+          <button type="button" class="stc-btn stc-btn-sm" data-action="add-weather-map">添加</button>
+        </div>
+        <div style="margin-top:8px; display:flex; flex-direction:column; gap:5px;">
+          ${ancientLocationMap.map((item, idx) => `
+            <div class="stc-row-flex" style="padding:5px 8px; border-radius:7px; background:var(--stc-surface); font-size:12px;">
+              <span><strong>${escapeHtml(item.from)}</strong> → ${escapeHtml(item.to)}</span>
+              <button type="button" class="stc-icon-btn" style="width:24px; height:24px; color:var(--stc-danger);" data-action="remove-weather-map" data-index="${idx}">${uiIcon('close')}</button>
+            </div>
+          `).join('')}
+          ${ancientLocationMap.length === 0 ? '<div class="stc-hint" style="text-align:center; padding:4px 0;">已内置长安、临安、金陵、姑苏等数十处名城映射</div>' : ''}
+        </div>
+
+        <div class="stc-row-flex" style="margin-top:12px;">
+          <button type="button" class="stc-btn stc-btn-sm" data-action="reroll-weather">${uiIcon('refresh')} 重新随机</button>
+          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-weather-config">保存天气配置</button>
+        </div>
+      `;
+    } else if (tab === 'workday') {
+      bodyHtml = `
+        <div class="stc-row-flex" style="padding-bottom:8px; border-bottom:1px dashed var(--stc-border);">
+          <div>
+            <div style="font-size:13px; font-weight:600;">启用作息与节假日感知</div>
+            <div class="stc-hint">结合剧情时间与 24h 时段自动判断忙闲状态</div>
+          </div>
+          <input id="stc-w-enabled" type="checkbox" class="stc-switch" ${workdayConfig.enabled ? 'checked' : ''}>
+        </div>
+
+        <label class="stc-label">工作日设置（未选中即休息日）</label>
+        <div class="stc-pill-group">
+          ${weekdayLabels.map(w => {
+            const active = configuredWorkdays.has(w.id);
+            const shortName = w.name.replace(/^周/, '');
+            return `<button type="button" class="stc-day-pill${active ? ' is-active' : ''}" data-action="toggle-workday-day" data-day="${w.id}">${escapeHtml(shortName)}</button>`;
+          }).join('')}
+        </div>
+
+        <label class="stc-label" for="stc-w-overlap">节日与工作日重合时</label>
+        <select id="stc-w-overlap" class="stc-select">
+          <option value="festival_overrides" ${workdayConfig.holidayOverlapStrategy !== 'overlap' ? 'selected' : ''}>节日优先（覆盖工作日）</option>
+          <option value="overlap" ${workdayConfig.holidayOverlapStrategy === 'overlap' ? 'selected' : ''}>重合叠加（两者均注入）</option>
+        </select>
+
+        <label class="stc-label" for="stc-w-work-prompt">工作日提示词</label>
+        <textarea id="stc-w-work-prompt" class="stc-textarea" rows="2">${escapeHtml(workdayConfig.workdayPrompt || '')}</textarea>
+
+        <label class="stc-label" for="stc-w-hol-prompt">节假日提示词</label>
+        <textarea id="stc-w-hol-prompt" class="stc-textarea" rows="2">${escapeHtml(workdayConfig.holidayPrompt || '')}</textarea>
+
+        <hr class="stc-divider">
+        <div class="stc-row-flex" style="margin-bottom:6px;">
+          <span style="font-size:12.5px; font-weight:600;">24h 时段细化（可选）</span>
+          <button type="button" class="stc-btn stc-btn-sm" data-action="add-workday-slot">${uiIcon('plus')} 添加时段</button>
+        </div>
+
+        <div id="stc-workday-slots" style="display:flex; flex-direction:column; gap:8px;">
+          ${timeSlots.map((slot, idx) => `
+            <div class="stc-card" style="margin-bottom:0; padding:8px;" data-slot-index="${idx}">
+              <div class="stc-row-flex" style="margin-bottom:6px;">
+                <select class="stc-select stc-slot-daytype" style="width:auto; padding:4px 6px; font-size:12px;">
+                  <option value="all" ${slot.dayType === 'all' ? 'selected' : ''}>每日通用</option>
+                  <option value="workday" ${slot.dayType === 'workday' ? 'selected' : ''}>仅工作日</option>
+                  <option value="holiday" ${slot.dayType === 'holiday' ? 'selected' : ''}>仅节假日</option>
+                  ${weekdayLabels.map(w => `<option value="${w.id}" ${String(slot.dayType) === String(w.id) ? 'selected' : ''}>仅${escapeHtml(w.name)}</option>`).join('')}
+                </select>
+                <div style="display:flex; align-items:center; gap:4px;">
+                  <input type="time" class="stc-input stc-slot-start" value="${escapeHtml(slot.startTime || '09:00')}" style="width:82px; padding:4px; font-size:12px;">
+                  <span>-</span>
+                  <input type="time" class="stc-input stc-slot-end" value="${escapeHtml(slot.endTime || '18:00')}" style="width:82px; padding:4px; font-size:12px;">
+                </div>
+                <button type="button" class="stc-icon-btn" style="width:26px; height:26px; color:var(--stc-danger);" data-action="remove-workday-slot" data-slot-index="${idx}">${uiIcon('close')}</button>
+              </div>
+              <textarea class="stc-textarea stc-slot-prompt" rows="2" placeholder="该时段专属提示词...">${escapeHtml(slot.prompt || '')}</textarea>
+            </div>
+          `).join('')}
+          ${timeSlots.length === 0 ? '<div class="stc-hint" style="text-align:center;">未配置时段，全天采用基础提示词</div>' : ''}
+        </div>
+
+        <div class="stc-row-flex" style="margin-top:12px; justify-content:flex-end;">
+          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-workday-config">保存作息配置</button>
+        </div>
+      `;
+    } else if (tab === 'presets') {
+      bodyHtml = `
+        <label class="stc-label" for="stc-s-country">选择预设历法与节假日库</label>
+        <select id="stc-s-country" class="stc-select">
+          ${customPresets.length ? `
+            <optgroup label="我的自定义历法">
+              ${customPresets.map(p => `<option value="${escapeHtml(p.id)}" ${currentCountry === p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
+            </optgroup>
+          ` : ''}
+          <optgroup label="常用现代国家">
+            ${POPULAR_COUNTRIES.map(c => `<option value="${c.code}" ${currentCountry.toUpperCase() === c.code ? 'selected' : ''}>${escapeHtml(c.name)}${c.name !== c.en ? ` · ${escapeHtml(c.en)}` : ''}</option>`).join('')}
+          </optgroup>
+          <optgroup label="全部国家与地区（Nager.Date）">
+            ${ALL_NAGER_COUNTRIES.filter(c => !POPULAR_COUNTRIES.some(p => p.code === c.code)).map(c => `<option value="${c.code}" ${currentCountry.toUpperCase() === c.code ? 'selected' : ''}>${escapeHtml(c.name)}${c.name !== c.en ? ` · ${escapeHtml(c.en)}` : ''}</option>`).join('')}
+          </optgroup>
+        </select>
+
+        <label class="stc-label" for="stc-s-mode">应用方式</label>
+        <select id="stc-s-mode" class="stc-select">
+          <option value="merge">保留当前自定义节日并合并</option>
+          <option value="replace">重置为该预设内容</option>
+        </select>
+
+        <div class="stc-row-flex" style="margin-top:10px; justify-content:flex-end;">
+          ${isCustomSelected ? `<button type="button" class="stc-btn stc-btn-sm stc-btn-danger" style="margin-right:auto;" data-action="delete-custom-preset" data-preset-id="${escapeHtml(currentCountry)}">删除预设</button>` : ''}
+          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="apply-country-preset">应用预设</button>
+        </div>
+
+        <hr class="stc-divider">
+        <label class="stc-label" for="stc-s-save-name">将当前历法与节日存为新预设</label>
+        <div style="display:flex; gap:6px;">
+          <input id="stc-s-save-name" class="stc-input" type="text" placeholder="如：星历 / 我的世界历" maxlength="30">
+          <button type="button" class="stc-btn stc-btn-sm" data-action="save-as-preset">保存预设</button>
+        </div>
+      `;
+    } else if (tab === 'custom') {
+      bodyHtml = `
+        <div class="stc-row">
+          <div>
+            <label class="stc-label" for="stc-c-title">历法名称</label>
+            <input id="stc-c-title" class="stc-input" type="text" placeholder="如：四季大陆历" value="${escapeHtml(calDesc.title || '')}" maxlength="30">
+          </div>
+          <div>
+            <label class="stc-label" for="stc-c-era">纪年标签</label>
+            <input id="stc-c-era" class="stc-input" type="text" placeholder="如：新历 / 帝国历" value="${escapeHtml(calDesc.era || '')}" maxlength="20">
+          </div>
+          <div>
+            <label class="stc-label" for="stc-c-year">初始年份</label>
+            <input id="stc-c-year" class="stc-input" type="number" min="1" max="9999" inputmode="numeric" value="${calDesc.currentYear || 1}">
+          </div>
+        </div>
+        <div class="stc-row">
+          <div>
+            <label class="stc-label" for="stc-c-months">月数或季数</label>
+            <input id="stc-c-months" class="stc-input" type="number" min="1" max="24" inputmode="numeric" value="${calDesc.months?.length || 4}">
+          </div>
+          <div>
+            <label class="stc-label" for="stc-c-days">每月天数</label>
+            <input id="stc-c-days" class="stc-input" type="number" min="1" max="100" inputmode="numeric" value="${calDesc.months?.[0]?.days || 28}">
+          </div>
+        </div>
+        <div class="stc-row">
+          <div>
+            <label class="stc-label" for="stc-c-cycle">一周天数</label>
+            <input id="stc-c-cycle" class="stc-input" type="number" min="1" max="14" inputmode="numeric" value="${calDesc.weekdayCycle || 7}">
+          </div>
+          <div>
+            <label class="stc-label" for="stc-c-weekdays">星期名称（逗号分隔）</label>
+            <input id="stc-c-weekdays" class="stc-input" type="text" value="${escapeHtml((calDesc.weekdays || ['一', '二', '三', '四', '五', '六', '日']).join(','))}">
+          </div>
+        </div>
+        <label class="stc-label" for="stc-c-month-names">各月名称（逗号分隔，可选）</label>
+        <input id="stc-c-month-names" class="stc-input" type="text" placeholder="如：春之月,夏之月,秋之月,冬之月" value="${escapeHtml((calDesc.months || []).map(m => m.name).join(','))}">
+
+        <label class="stc-label" for="stc-c-preset-name">同时存为预设名称（可选）</label>
+        <input id="stc-c-preset-name" class="stc-input" type="text" placeholder="留空则仅应用到当前角色" maxlength="30">
+
+        <div class="stc-row-flex" style="margin-top:12px; justify-content:flex-end;">
+          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="create-custom-calendar">创建并应用</button>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="stc-submodal-backdrop" data-action="close-settings">
+        <div class="stc-submodal" data-stop-close>
+          <div class="stc-submodal-head">
+            <div class="stc-tabs">
+              <button type="button" class="stc-tab${tab === 'api' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="api">接口与注入</button>
+              <button type="button" class="stc-tab${tab === 'weather' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="weather">天气</button>
+              <button type="button" class="stc-tab${tab === 'workday' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="workday">作息</button>
+              <button type="button" class="stc-tab${tab === 'presets' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="presets">历法预设</button>
+              <button type="button" class="stc-tab${tab === 'custom' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="custom">自定义历法</button>
+            </div>
+            <button type="button" class="stc-icon-btn" data-action="close-settings" aria-label="关闭">${uiIcon('close')}</button>
+          </div>
+          <div class="stc-submodal-body">${bodyHtml}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAiModal() {
+    if (!ui.aiOpen) return '';
+    const tab = ui.aiTab || 'festivals';
+    const activeChannel = aiService.resolveChannel();
+
+    const bodyHtml = tab === 'festivals' ? `
+      <div class="stc-hint" style="margin-bottom:8px;">
+        使用接口：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong>
+        <button type="button" class="stc-btn stc-btn-sm" style="margin-left:6px; padding:2px 7px;" data-action="jump-api-settings">切换接口</button>
+      </div>
+      <label class="stc-label" for="stc-ai-setting">世界观设定或构想要求（可选）</label>
+      <input id="stc-ai-setting" class="stc-input" type="text" placeholder="如：架空奇幻、赛博都市、古风修仙..." value="${escapeHtml(ui.aiSetting)}" maxlength="120">
+      <div class="stc-row" style="margin-top:6px;">
+        <div>
+          <label class="stc-label" for="stc-ai-count">生成数量</label>
+          <input id="stc-ai-count" class="stc-input" type="number" min="1" max="8" inputmode="numeric" value="${ui.aiCount}">
+        </div>
+        <div style="display:flex; align-items:flex-end;">
+          <button type="button" class="stc-btn stc-btn-primary" style="width:100%;" data-action="run-ai-festivals" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '构想中...' : '开始构想节日'}</button>
+        </div>
+      </div>
+      ${ui.aiFestivals.length ? `
+        <div style="margin-top:10px;">
+          ${ui.aiFestivals.map((item, idx) => `
+            <div class="stc-ai-item">
+              <input type="checkbox" class="stc-switch" data-ai-festival-idx="${idx}" ${item.selected ? 'checked' : ''}>
+              <div class="stc-ai-item-info">
+                <div class="stc-row-flex">
+                  <strong>${escapeHtml(item.name)}</strong>
+                  <span class="stc-tag">${item.type === 'festival' ? '节日' : '纪念日'}</span>
+                </div>
+                <div class="stc-hint">${item.month}月${item.day}日 · ${item.days}天</div>
+                ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ''}
+              </div>
+            </div>
+          `).join('')}
+          <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-festivals">将勾选项加入日历</button>
+        </div>
+      ` : ''}
+    ` : `
+      <div class="stc-hint" style="margin-bottom:8px;">
+        使用接口：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong>
+        <button type="button" class="stc-btn stc-btn-sm" style="margin-left:6px; padding:2px 7px;" data-action="jump-api-settings">切换接口</button>
+      </div>
+      <div class="stc-row">
+        <div>
+          <label class="stc-label" for="stc-ai-days">推演天数</label>
+          <input id="stc-ai-days" class="stc-input" type="number" min="1" max="14" inputmode="numeric" value="${ui.aiDays}">
+        </div>
+        <div>
+          <label class="stc-label" for="stc-ai-focus">日程偏好</label>
+          <select id="stc-ai-focus" class="stc-select">
+            ${['全部', '日常', '约会', '工作', '冒险'].map(f => `<option value="${f}" ${ui.aiFocus === f ? 'selected' : ''}>${f}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-schedules" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '开始推演日程'}</button>
+      ${ui.aiSchedules.length ? `
+        <div style="margin-top:10px;">
+          ${ui.aiSchedules.map((item, idx) => `
+            <div class="stc-ai-item">
+              <input type="checkbox" class="stc-switch" data-ai-schedule-idx="${idx}" ${item.selected ? 'checked' : ''}>
+              <div class="stc-ai-item-info">
+                <div class="stc-row-flex">
+                  <strong>${escapeHtml(item.title)}</strong>
+                  <span class="stc-tag">${escapeHtml(item.time || '待办')}</span>
+                </div>
+                <div class="stc-hint">${item.month}月${item.day}日${item.location ? ` · ${escapeHtml(item.location)}` : ''}</div>
+                ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ''}
+              </div>
+            </div>
+          `).join('')}
+          <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-schedules">将勾选日程加入日历</button>
+        </div>
+      ` : ''}
+    `;
+
+    return `
+      <div class="stc-submodal-backdrop" data-action="close-ai">
+        <div class="stc-submodal" data-stop-close>
+          <div class="stc-submodal-head">
+            <div class="stc-tabs">
+              <button type="button" class="stc-tab${tab === 'festivals' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="festivals">AI 构想节日</button>
+              <button type="button" class="stc-tab${tab === 'schedules' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="schedules">AI 推演日程</button>
+            </div>
+            <button type="button" class="stc-icon-btn" data-action="close-ai" aria-label="关闭">${uiIcon('close')}</button>
+          </div>
+          <div class="stc-submodal-body">${bodyHtml}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderWeatherModal(weatherInfo, weatherConfig) {
+    if (!ui.weatherModalOpen || !weatherInfo) return '';
+    const isAncient = weatherInfo.worldEra === 'ancient';
+    const title = isAncient ? (ANCIENT_WEATHER_TEXT[weatherInfo.type] || weatherInfo.cn) : weatherInfo.cn;
+    return `
+      <div class="stc-submodal-backdrop" data-action="close-weather-modal">
+        <div class="stc-submodal" data-stop-close>
+          <div class="stc-submodal-head">
+            <div style="display:flex; align-items:center; gap:7px; font-weight:600; font-size:14px;">
+              ${weatherSvgIcon(weatherInfo.type)}
+              <span>环境气象详情</span>
+            </div>
+            <button type="button" class="stc-icon-btn" data-action="close-weather-modal" aria-label="关闭">${uiIcon('close')}</button>
+          </div>
+          <div class="stc-submodal-body">
+            <div class="stc-card" style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+              <div>
+                <div style="font-size:17px; font-weight:700;">
+                  ${escapeHtml(title)}${isAncient ? '' : ` ${weatherInfo.temp}°C`}
+                </div>
+                <div class="stc-hint" style="margin-top:3px;">
+                  ${isAncient ? '古代物候历法' : '现代纪元历法'}${weatherInfo.solarTerm?.term ? ` · ${escapeHtml(weatherInfo.solarTerm.term)}` : ''}
+                </div>
+              </div>
+              ${weatherInfo.isManual ? `<span class="stc-tag" style="display:inline-flex; align-items:center; gap:4px;">${uiIcon('lock')} 剧情锁定</span>` : ''}
+            </div>
+
+            <div class="stc-card" style="display:flex; flex-direction:column; gap:7px; font-size:12.5px;">
+              <div class="stc-row-flex">
+                <span class="stc-hint">当前识别地点</span>
+                <strong>${escapeHtml(weatherInfo.location || weatherConfig.defaultCity || '未识别')}</strong>
+              </div>
+              <div class="stc-row-flex">
+                <span class="stc-hint">地点解析来源</span>
+                <span class="stc-tag">${escapeHtml(weatherInfo.locationSourceLabel || (weatherConfig.defaultCity ? '默认城市' : '未定位'))}</span>
+              </div>
+              <div class="stc-row-flex">
+                <span class="stc-hint">推演机制</span>
+                <span>${weatherInfo.isManual ? '剧情手动锁定' : '四季气象算法推演'}</span>
+              </div>
+            </div>
+
+            ${weatherInfo.prompt ? `
+              <div class="stc-card">
+                <div class="stc-hint" style="margin-bottom:4px;">注入剧情的环境提示词</div>
+                <div style="font-size:12.5px; line-height:1.5;">${escapeHtml(weatherInfo.prompt)}</div>
+              </div>
+            ` : ''}
+
+            <div class="stc-row-flex" style="justify-content:flex-end;">
+              <button type="button" class="stc-btn stc-btn-sm" data-action="jump-weather-settings">天气设置</button>
+              <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="close-weather-modal">关闭</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderConfirmModal() {
+    if (!ui.confirmModal) return '';
+    return `
+      <div class="stc-submodal-backdrop" data-action="cancel-confirm">
+        <div class="stc-submodal" style="max-width:340px;" data-stop-close>
+          <div class="stc-submodal-head">
+            <strong style="font-size:14px;">${escapeHtml(ui.confirmModal.title || '确认操作')}</strong>
+            <button type="button" class="stc-icon-btn" data-action="cancel-confirm">${uiIcon('close')}</button>
+          </div>
+          <div class="stc-submodal-body">
+            <div style="font-size:13px; line-height:1.5; margin-bottom:14px;">${escapeHtml(ui.confirmModal.message || '')}</div>
+            <div class="stc-row-flex" style="justify-content:flex-end;">
+              <button type="button" class="stc-btn stc-btn-sm" data-action="cancel-confirm">取消</button>
+              <button type="button" class="stc-btn stc-btn-danger stc-btn-sm" data-action="accept-confirm">确认</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function render() {
+    if (!ui.open) return;
+    const calState = store.getCurrentCalendar();
+    const calendar = getActiveMonth();
+    const selected = calendar.days.find(d => d.day === ui.selectedDay);
+    const days = selected ? [selected] : calendar.days;
+    const events = [...new Map(days.flatMap(d => d.items).map(it => [it.id, it])).values()];
+    const monthTitle = [calendar.title === calendar.eraLabel ? '' : calendar.title, calendar.yearLabel].filter(Boolean).join(' · ');
+
+    const weatherConfig = calState.weatherConfig || defaultWeatherConfig();
+    const weatherInfo = calendar.weather;
+    let weatherPillHtml = '';
+    if (weatherConfig.enabled && weatherInfo) {
+      const isAncient = weatherInfo.worldEra === 'ancient';
+      const wText = (isAncient ? (ANCIENT_WEATHER_TEXT[weatherInfo.type] || weatherInfo.cn) : weatherInfo.cn) || '晴朗';
+      const tempText = isAncient ? '' : ` ${weatherInfo.temp}°C`;
+      weatherPillHtml = `
+        <button type="button" class="stc-weather-pill" data-action="open-weather-modal" title="${escapeHtml(weatherInfo.prompt || '')}">
+          ${weatherSvgIcon(weatherInfo.type)}
+          <span>${escapeHtml(wText)}${tempText}</span>
+          ${weatherInfo.isManual ? uiIcon('lock') : ''}
+        </button>
+      `;
+    }
+
+    const formHtml = ui.formOpen ? `
+      <form class="stc-card" data-calendar-form>
+        <div class="stc-row-flex" style="margin-bottom:6px;">
+          <strong style="font-size:13.5px;">${ui.draft?.id ? '编辑事件' : '添加事件'}</strong>
+          <button type="button" class="stc-icon-btn" style="width:26px; height:26px;" data-action="close-form">${uiIcon('close')}</button>
+        </div>
+        <label class="stc-label" for="stc-f-name">名称</label>
+        <input id="stc-f-name" class="stc-input" name="name" type="text" placeholder="纪念日 / 节庆 / 约定" value="${escapeHtml(ui.draft?.name || '')}" required maxlength="40">
+        <label class="stc-label" for="stc-f-type">类型</label>
+        <select id="stc-f-type" class="stc-select" name="type">
+          <option value="festival" ${ui.draft?.type === 'festival' ? 'selected' : ''}>节日</option>
+          <option value="anniversary" ${!ui.draft?.type || ui.draft?.type === 'anniversary' ? 'selected' : ''}>纪念日</option>
+          <option value="todo" ${ui.draft?.type === 'todo' ? 'selected' : ''}>待办事项</option>
+        </select>
+        <div class="stc-row">
+          <div>
+            <label class="stc-label" for="stc-f-month">月份</label>
+            <input id="stc-f-month" class="stc-input" name="month" type="number" min="1" max="${calendar.totalMonths || 12}" inputmode="numeric" value="${ui.draft?.month || calendar.month || 1}" required>
+          </div>
+          <div>
+            <label class="stc-label" for="stc-f-day">日期</label>
+            <input id="stc-f-day" class="stc-input" name="day" type="number" min="1" max="${calendar.daysInMonth || 31}" inputmode="numeric" value="${ui.draft?.day || selected?.day || 1}" required>
+          </div>
+          <div>
+            <label class="stc-label" for="stc-f-days">天数</label>
+            <input id="stc-f-days" class="stc-input" name="days" type="number" min="1" max="365" inputmode="numeric" value="${ui.draft?.days || 1}">
+          </div>
+        </div>
+        <label class="stc-label" for="stc-f-note">说明</label>
+        <input id="stc-f-note" class="stc-input" name="note" type="text" placeholder="事件说明（可选）" value="${escapeHtml(ui.draft?.note || '')}" maxlength="140">
+        <div class="stc-row-flex" style="margin-top:10px; justify-content:flex-end;">
+          <button type="button" class="stc-btn stc-btn-sm" data-action="close-form">取消</button>
+          <button type="submit" class="stc-btn stc-btn-primary stc-btn-sm">保存</button>
+        </div>
+      </form>
+    ` : '';
+
+    const typeLabel = item => item.type === 'festival' ? '节日' : (item.type === 'todo' ? (item.done ? '待办 · 已完成' : '待办') : '纪念日');
+
+    const eventsHtml = events.length ? events.map(item => `
+      <article class="stc-event ${item.type}${item.done ? ' is-done' : ''}">
+        <span class="stc-event-bar"></span>
+        <div class="stc-event-body">
+          <div class="stc-event-top">
+            <h3>${escapeHtml(item.name)}</h3>
+            <div class="stc-event-meta">
+              <span class="stc-tag">${typeLabel(item)}</span>
+              ${item.type === 'todo' ? `<button type="button" class="stc-btn stc-btn-sm" style="padding:2px 7px; font-size:11px;" data-action="toggle-todo" data-id="${escapeHtml(item.id)}">${item.done ? '重开' : '完成'}</button>` : ''}
+              <button type="button" class="stc-icon-btn" style="width:26px; height:26px;" data-action="edit-event" data-id="${escapeHtml(item.id)}" aria-label="编辑">${uiIcon('edit')}</button>
+              ${!item.isBuiltin ? `<button type="button" class="stc-icon-btn" style="width:26px; height:26px; color:var(--stc-danger);" data-action="delete-event" data-id="${escapeHtml(item.id)}" aria-label="删除">${uiIcon('close')}</button>` : ''}
+            </div>
+          </div>
+          <span class="stc-event-date">${escapeHtml(item.date)}${item.days > 1 ? ` · 共 ${item.days} 天` : ''}</span>
+          ${item.note ? `<p class="stc-event-note">${escapeHtml(item.note)}</p>` : ''}
+        </div>
+      </article>
+    `).join('') : '<div class="stc-empty">当前时段暂无日历事项，可点击右上角添加或用 AI 构想</div>';
+
+    root.innerHTML = `
+      <div class="stc-shell" data-stop-close>
+        <header class="stc-header">
+          <div class="stc-title-wrap">
+            ${uiIcon('calendar')}
+            <h1 class="stc-title">剧情日历</h1>
+          </div>
+          <div class="stc-header-actions">
+            <button type="button" class="stc-btn stc-btn-sm" data-action="today">回到本月</button>
+            <button type="button" class="stc-icon-btn" data-action="open-ai" title="AI 构想节日与推演日程">${uiIcon('sparkles')}</button>
+            <button type="button" class="stc-icon-btn" data-action="open-settings" title="副 API、天气、作息与历法设置">${uiIcon('tuning')}</button>
+            <button type="button" class="stc-icon-btn" data-action="close-panel" title="关闭">${uiIcon('close')}</button>
+          </div>
+        </header>
+
+        <div class="stc-body">
+          <div class="stc-month-bar">
+            <button type="button" class="stc-icon-btn" data-action="prev-month" aria-label="上个月">${uiIcon('prev')}</button>
+            <div class="stc-month-center">
+              <small>${escapeHtml(monthTitle)}</small>
+              <h2>${escapeHtml(calendar.monthName)}</h2>
+            </div>
+            <button type="button" class="stc-icon-btn" data-action="next-month" aria-label="下个月">${uiIcon('next')}</button>
+          </div>
+
+          <div class="stc-grid" style="--stc-cols:${calendar.columns};">
+            ${calendar.weekdays.map(w => `<span class="stc-weekday">${escapeHtml(w)}</span>`).join('')}
+            ${Array.from({ length: calendar.leading }, () => '<span></span>').join('')}
+            ${calendar.days.map(day => {
+              const dots = [...new Set(day.items.map(it => it.type))];
+              return `
+                <button type="button" class="stc-day${day.isToday ? ' is-today' : ''}${selected?.day === day.day ? ' is-selected' : ''}" data-day="${day.day}">
+                  <span>${day.day}</span>
+                  <span class="stc-dots">${dots.map(t => `<i class="stc-dot ${t}"></i>`).join('')}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="stc-detail-head">
+            <div class="stc-detail-left">
+              <span class="stc-detail-date">${escapeHtml(selected?.label || '本月全部')}</span>
+              ${weatherPillHtml}
+            </div>
+            <div style="display:flex; gap:6px;">
+              ${selected ? '<button type="button" class="stc-btn stc-btn-sm" data-action="view-month">看全月</button>' : ''}
+              <button type="button" class="stc-btn stc-btn-sm" data-action="open-form">${uiIcon('plus')} 添加</button>
+            </div>
+          </div>
+
+          ${formHtml}
+          <div class="stc-events">${eventsHtml}</div>
+        </div>
+
+        ${renderSettingsModal(calState, calendar, weatherInfo)}
+        ${renderAiModal()}
+        ${renderWeatherModal(weatherInfo, weatherConfig)}
+        ${renderConfirmModal()}
+      </div>
+    `;
+  }
+
+  function open() {
+    store.syncCharacter().then(() => {
+      ui.open = true;
+      render();
+      void root.offsetWidth;
+      root.classList.add('is-open');
+    }).catch(err => notify('error', `打开日历失败：${err?.message || err}`));
+  }
+
+  function close() {
+    ui.open = false;
+    root.classList.remove('is-open');
+  }
+
+  function toggle() {
+    if (ui.open) close();
+    else open();
+  }
+
+  function readWorkdaySlotsFromDom() {
+    const cards = [...root.querySelectorAll('#stc-workday-slots .stc-card')];
+    return cards.map(card => ({
+      dayType: card.querySelector('.stc-slot-daytype')?.value || 'all',
+      startTime: card.querySelector('.stc-slot-start')?.value || '09:00',
+      endTime: card.querySelector('.stc-slot-end')?.value || '18:00',
+      prompt: card.querySelector('.stc-slot-prompt')?.value || '',
+    }));
+  }
+
+  function readApiFormFromDom() {
+    return {
+      channelKey: root.querySelector('#stc-ai-channel')?.value || '__auto__',
+      customApi: {
+        url: root.querySelector('#stc-api-url')?.value?.trim() || '',
+        key: root.querySelector('#stc-api-key')?.value?.trim() || '',
+        model: root.querySelector('#stc-api-model')?.value?.trim() || '',
+        temperature: Number(root.querySelector('#stc-api-temp')?.value ?? 0.8),
+        maxTokens: Number(root.querySelector('#stc-api-tokens')?.value ?? 2048),
+      },
+    };
+  }
+
+  // 点击事件委托
+  root.addEventListener('click', async e => {
+    // 点外层黑幕关闭主弹窗
+    if (e.target === root) {
+      close();
+      return;
+    }
+
+    const dayBtn = e.target.closest('[data-day]');
+    if (dayBtn && dayBtn.classList.contains('stc-day')) {
+      ui.selectedDay = Number(dayBtn.dataset.day);
+      render();
+      return;
+    }
+
+    const actionEl = e.target.closest('[data-action]');
+    if (!actionEl) return;
+    // 子弹窗遮罩点击关闭：避免穿透内部对话框
+    if (actionEl.classList.contains('stc-submodal-backdrop') && e.target !== actionEl) return;
+
+    const action = actionEl.dataset.action;
+
+    try {
+      if (action === 'close-panel') { close(); return; }
+      if (action === 'prev-month') { ui.monthOffset -= 1; ui.selectedDay = null; render(); return; }
+      if (action === 'next-month') { ui.monthOffset += 1; ui.selectedDay = null; render(); return; }
+      if (action === 'today') { ui.monthOffset = 0; ui.selectedDay = null; render(); return; }
+      if (action === 'view-month') { ui.selectedDay = null; render(); return; }
+
+      if (action === 'open-form') { ui.formOpen = true; ui.draft = null; render(); return; }
+      if (action === 'close-form') { ui.formOpen = false; ui.draft = null; render(); return; }
+      if (action === 'edit-event') {
+        const id = actionEl.dataset.id;
+        const found = calendarReader.items().find(it => it.id === id);
+        if (found) {
+          ui.draft = deepClone(found);
+          ui.formOpen = true;
+          render();
+        }
+        return;
+      }
+      if (action === 'delete-event') {
+        const id = actionEl.dataset.id;
+        ui.confirmModal = {
+          title: '删除日历事件',
+          message: '确定要删除这条日历事件吗？此操作无法撤销。',
+          onConfirm: async () => {
+            await store.deleteEvent(id);
+            injector.syncPrompts();
+            notify('success', '已删除事件');
+          },
+        };
+        render();
+        return;
+      }
+      if (action === 'toggle-todo') {
+        await store.toggleTodoDone(actionEl.dataset.id);
+        injector.syncPrompts();
+        render();
+        return;
+      }
+
+      if (action === 'cancel-confirm') { ui.confirmModal = null; render(); return; }
+      if (action === 'accept-confirm') {
+        const fn = ui.confirmModal?.onConfirm;
+        ui.confirmModal = null;
+        if (fn) await fn();
+        render();
+        return;
+      }
+
+      if (action === 'open-weather-modal') { ui.weatherModalOpen = true; render(); return; }
+      if (action === 'close-weather-modal') { ui.weatherModalOpen = false; render(); return; }
+      if (action === 'jump-weather-settings') { ui.weatherModalOpen = false; ui.settingsOpen = true; ui.settingsTab = 'weather'; render(); return; }
+      if (action === 'jump-api-settings') { ui.aiOpen = false; ui.settingsOpen = true; ui.settingsTab = 'api'; render(); return; }
+
+      if (action === 'open-settings') { ui.settingsOpen = true; render(); return; }
+      if (action === 'close-settings') { ui.settingsOpen = false; render(); return; }
+      if (action === 'switch-settings-tab') { ui.settingsTab = actionEl.dataset.tab || 'api'; render(); return; }
+
+      if (action === 'open-ai') { ui.aiOpen = true; render(); return; }
+      if (action === 'close-ai') { ui.aiOpen = false; render(); return; }
+      if (action === 'switch-ai-tab') { ui.aiTab = actionEl.dataset.tab || 'festivals'; render(); return; }
+
+      if (action === 'fetch-models') {
+        const url = root.querySelector('#stc-api-url')?.value?.trim() || '';
+        const key = root.querySelector('#stc-api-key')?.value?.trim() || '';
+        ui.fetchingModels = true;
+        render();
+        try {
+          const models = await aiService.fetchModels(url, key);
+          ui.fetchedModels = models;
+          notify('success', `已拉取 ${models.length} 个模型`);
+        } finally {
+          ui.fetchingModels = false;
+          render();
+        }
+        return;
+      }
+      if (action === 'test-api') {
+        const apiPatch = readApiFormFromDom();
+        await store.updateAiConfig(apiPatch);
+        ui.testingApi = true;
+        render();
+        try {
+          const res = await aiService.testChannel();
+          notify(res.ok ? 'success' : 'error', res.message);
+        } finally {
+          ui.testingApi = false;
+          render();
+        }
+        return;
+      }
+      if (action === 'save-api-inject') {
+        await store.updateAiConfig(readApiFormFromDom());
+        await store.updateInjectConfig({
+          injectCalendar: Boolean(root.querySelector('#stc-inj-cal')?.checked),
+          injectWorkday: Boolean(root.querySelector('#stc-inj-workday')?.checked),
+          injectWeather: Boolean(root.querySelector('#stc-inj-weather')?.checked),
+          depth: Number(root.querySelector('#stc-inj-depth')?.value ?? 1),
+          position: Number(root.querySelector('#stc-inj-pos')?.value ?? 1),
+        });
+        injector.syncPrompts();
+        notify('success', '接口与注入配置已保存');
+        render();
+        return;
+      }
+
+      if (action === 'save-weather-config') {
+        await store.updateWeatherConfig({
+          enabled: Boolean(root.querySelector('#stc-we-enabled')?.checked),
+          worldEra: root.querySelector('#stc-we-era')?.value || 'auto',
+          defaultCity: root.querySelector('#stc-we-city')?.value?.trim() || '北京',
+          continuity: Math.min(100, Math.max(0, Number(root.querySelector('#stc-we-continuity')?.value ?? 80))),
+          solarTermsEnabled: Boolean(root.querySelector('#stc-we-solar')?.checked),
+        });
+        injector.syncPrompts();
+        notify('success', '天气配置已保存');
+        render();
+        return;
+      }
+      if (action === 'reroll-weather') {
+        await store.rerollWeather();
+        injector.syncPrompts();
+        notify('success', '已重新生成天气');
+        render();
+        return;
+      }
+      if (action === 'lock-weather') {
+        const dateKey = actionEl.dataset.date;
+        const sel = root.querySelector('#stc-we-lock-type');
+        const type = sel?.value || 'sunny';
+        const cn = (sel?.options?.[sel.selectedIndex]?.text || '晴朗').replace(/（极端）/, '');
+        const temp = Number(root.querySelector('#stc-we-lock-temp')?.value ?? 20);
+        await store.lockWeather(dateKey, {
+          type,
+          cn,
+          temp,
+          extreme: type === 'heavy_rain' || type === 'heavy_snow' || type === 'thunderstorm',
+        });
+        injector.syncPrompts();
+        notify('success', `已锁定 ${dateKey} 天气`);
+        render();
+        return;
+      }
+      if (action === 'unlock-weather') {
+        await store.unlockWeather(actionEl.dataset.date);
+        injector.syncPrompts();
+        notify('success', '已解除天气锁定');
+        render();
+        return;
+      }
+      if (action === 'add-weather-map') {
+        const from = root.querySelector('#stc-we-map-from')?.value?.trim();
+        const to = root.querySelector('#stc-we-map-to')?.value?.trim();
+        if (!from || !to) { notify('warning', '请填写古地名与现代城市'); return; }
+        const list = [...(store.getCurrentCalendar().weatherConfig?.ancientLocationMap || []), { from, to }];
+        await store.updateWeatherConfig({ ancientLocationMap: list });
+        render();
+        return;
+      }
+      if (action === 'remove-weather-map') {
+        const idx = Number(actionEl.dataset.index);
+        const list = (store.getCurrentCalendar().weatherConfig?.ancientLocationMap || []).filter((_, i) => i !== idx);
+        await store.updateWeatherConfig({ ancientLocationMap: list });
+        render();
+        return;
+      }
+
+      if (action === 'toggle-workday-day') {
+        const day = Number(actionEl.dataset.day);
+        const cfg = deepClone(store.getCurrentCalendar().workdayConfig || defaultWorkdayConfig());
+        const set = new Set(Array.isArray(cfg.workdays) ? cfg.workdays : [1, 2, 3, 4, 5]);
+        if (set.has(day)) set.delete(day); else set.add(day);
+        cfg.workdays = [...set];
+        await store.updateWorkdayConfig(cfg);
+        render();
+        return;
+      }
+      if (action === 'add-workday-slot') {
+        const cfg = deepClone(store.getCurrentCalendar().workdayConfig || defaultWorkdayConfig());
+        cfg.timeSlots = [...readWorkdaySlotsFromDom(), { dayType: 'all', startTime: '09:00', endTime: '18:00', prompt: '' }];
+        await store.updateWorkdayConfig(cfg);
+        render();
+        return;
+      }
+      if (action === 'remove-workday-slot') {
+        const idx = Number(actionEl.dataset.slotIndex);
+        const cfg = deepClone(store.getCurrentCalendar().workdayConfig || defaultWorkdayConfig());
+        cfg.timeSlots = readWorkdaySlotsFromDom().filter((_, i) => i !== idx);
+        await store.updateWorkdayConfig(cfg);
+        render();
+        return;
+      }
+      if (action === 'save-workday-config') {
+        const cur = store.getCurrentCalendar().workdayConfig || defaultWorkdayConfig();
+        await store.updateWorkdayConfig({
+          ...cur,
+          enabled: Boolean(root.querySelector('#stc-w-enabled')?.checked),
+          holidayOverlapStrategy: root.querySelector('#stc-w-overlap')?.value || 'festival_overrides',
+          workdayPrompt: root.querySelector('#stc-w-work-prompt')?.value || '',
+          holidayPrompt: root.querySelector('#stc-w-hol-prompt')?.value || '',
+          timeSlots: readWorkdaySlotsFromDom(),
+        });
+        injector.syncPrompts();
+        notify('success', '作息配置已保存');
+        render();
+        return;
+      }
+
+      if (action === 'apply-country-preset') {
+        const code = root.querySelector('#stc-s-country')?.value || 'CN';
+        const mode = root.querySelector('#stc-s-mode')?.value || 'merge';
+        const res = await store.applyCountryPreset(code, mode);
+        injector.syncPrompts();
+        notify('success', `已应用「${res.name}」（导入 ${res.count} 条节日）`);
+        render();
+        return;
+      }
+      if (action === 'save-as-preset') {
+        const name = root.querySelector('#stc-s-save-name')?.value?.trim() || '';
+        const p = await store.saveCurrentAsPreset(name);
+        notify('success', `已保存预设「${p.name}」`);
+        render();
+        return;
+      }
+      if (action === 'delete-custom-preset') {
+        const presetId = actionEl.dataset.presetId;
+        ui.confirmModal = {
+          title: '删除自定义预设',
+          message: '确定删除该自定义历法预设吗？',
+          onConfirm: async () => {
+            await store.deleteCustomPreset(presetId);
+            notify('success', '已删除自定义预设');
+          },
+        };
+        render();
+        return;
+      }
+      if (action === 'create-custom-calendar') {
+        const title = root.querySelector('#stc-c-title')?.value?.trim() || '自定义历法';
+        const era = root.querySelector('#stc-c-era')?.value?.trim() || '';
+        const currentYear = Math.max(1, Number(root.querySelector('#stc-c-year')?.value) || 1);
+        const monthCount = Math.min(24, Math.max(1, Number(root.querySelector('#stc-c-months')?.value) || 12));
+        const daysPerMonth = Math.min(100, Math.max(1, Number(root.querySelector('#stc-c-days')?.value) || 30));
+        const weekdayCycle = Math.min(14, Math.max(1, Number(root.querySelector('#stc-c-cycle')?.value) || 7));
+        const rawWeekdays = (root.querySelector('#stc-c-weekdays')?.value || '').split(/[,，]/).map(s => s.trim()).filter(Boolean);
+        const rawMonths = (root.querySelector('#stc-c-month-names')?.value || '').split(/[,，]/).map(s => s.trim()).filter(Boolean);
+        const presetName = root.querySelector('#stc-c-preset-name')?.value?.trim() || '';
+        const months = Array.from({ length: monthCount }, (_, i) => ({
+          name: rawMonths[i] || `${i + 1}月`,
+          days: daysPerMonth,
+        }));
+        const weekdays = Array.from({ length: weekdayCycle }, (_, i) => rawWeekdays[i] || `${i + 1}`);
+        await store.applyCustomCalendar({ title, era, currentYear, months, weekdayCycle, weekdays }, presetName);
+        injector.syncPrompts();
+        notify('success', `已应用自定义历法「${title}」`);
+        ui.monthOffset = 0;
+        ui.selectedDay = null;
+        render();
+        return;
+      }
+
+      if (action === 'run-ai-festivals') {
+        ui.aiSetting = root.querySelector('#stc-ai-setting')?.value || '';
+        ui.aiCount = Number(root.querySelector('#stc-ai-count')?.value) || 3;
+        ui.aiBusy = true;
+        render();
+        try {
+          ui.aiFestivals = await aiService.conceiveFestivals({ setting: ui.aiSetting, count: ui.aiCount });
+          if (!ui.aiFestivals.length) notify('warning', 'AI 未返回有效节日 JSON，请重试');
+        } finally {
+          ui.aiBusy = false;
+          render();
+        }
+        return;
+      }
+      if (action === 'apply-ai-festivals') {
+        const picked = ui.aiFestivals.filter(f => f.selected);
+        for (const f of picked) {
+          await store.saveEvent({ name: f.name, type: f.type, month: f.month, day: f.day, days: f.days, note: f.note });
+        }
+        injector.syncPrompts();
+        ui.aiFestivals = [];
+        ui.aiOpen = false;
+        notify('success', `已将 ${picked.length} 个节日加入日历`);
+        render();
+        return;
+      }
+      if (action === 'run-ai-schedules') {
+        ui.aiDays = Number(root.querySelector('#stc-ai-days')?.value) || 3;
+        ui.aiFocus = root.querySelector('#stc-ai-focus')?.value || '全部';
+        ui.aiBusy = true;
+        render();
+        try {
+          ui.aiSchedules = await aiService.deduceSchedules({ days: ui.aiDays, focus: ui.aiFocus });
+          if (!ui.aiSchedules.length) notify('warning', 'AI 未返回有效日程 JSON，请重试');
+        } finally {
+          ui.aiBusy = false;
+          render();
+        }
+        return;
+      }
+      if (action === 'apply-ai-schedules') {
+        const picked = ui.aiSchedules.filter(s => s.selected);
+        for (const s of picked) {
+          const noteParts = [s.time, s.location, s.note].filter(Boolean);
+          await store.saveEvent({ name: s.title, type: 'todo', month: s.month, day: s.day, days: s.days || 1, note: noteParts.join(' · ') });
+        }
+        injector.syncPrompts();
+        ui.aiSchedules = [];
+        ui.aiOpen = false;
+        notify('success', `已将 ${picked.length} 条日程加入日历`);
+        render();
+        return;
+      }
+    } catch (err) {
+      notify('error', err?.message || String(err));
+    }
+  }, { signal: rootAbort.signal });
+
+  // 复选框变化（AI 结果勾选 + 渠道下拉切换）
+  root.addEventListener('change', e => {
+    const fIdx = e.target.getAttribute('data-ai-festival-idx');
+    if (fIdx != null && ui.aiFestivals[Number(fIdx)]) {
+      ui.aiFestivals[Number(fIdx)].selected = Boolean(e.target.checked);
+      return;
+    }
+    const sIdx = e.target.getAttribute('data-ai-schedule-idx');
+    if (sIdx != null && ui.aiSchedules[Number(sIdx)]) {
+      ui.aiSchedules[Number(sIdx)].selected = Boolean(e.target.checked);
+      return;
+    }
+    if (e.target.id === 'stc-ai-channel') {
+      const box = root.querySelector('#stc-custom-api-box');
+      if (box) box.style.opacity = e.target.value === '__custom__' ? '1' : '0.75';
+    }
+  }, { signal: rootAbort.signal });
+
+  // 手动添加/编辑表单提交
+  root.addEventListener('submit', async e => {
+    const form = e.target.closest('[data-calendar-form]');
+    if (!form) return;
+    e.preventDefault();
+    try {
+      const fd = new FormData(form);
+      await store.saveEvent({
+        id: ui.draft?.id || undefined,
+        name: fd.get('name'),
+        type: fd.get('type'),
+        month: Number(fd.get('month')),
+        day: Number(fd.get('day')),
+        days: Number(fd.get('days')),
+        note: fd.get('note'),
+        done: Boolean(ui.draft?.done),
+      });
+      injector.syncPrompts();
+      ui.formOpen = false;
+      ui.draft = null;
+      notify('success', '日历事件已保存');
+      render();
+    } catch (err) {
+      notify('error', err?.message || String(err));
+    }
+  }, { signal: rootAbort.signal });
+
+  // Esc 关闭
+  doc.addEventListener('keydown', e => {
+    if (!ui.open || e.key !== 'Escape') return;
+    if (ui.confirmModal) { ui.confirmModal = null; render(); return; }
+    if (ui.weatherModalOpen) { ui.weatherModalOpen = false; render(); return; }
+    if (ui.settingsOpen) { ui.settingsOpen = false; render(); return; }
+    if (ui.aiOpen) { ui.aiOpen = false; render(); return; }
+    close();
+  }, { signal: rootAbort.signal });
+
+  return { open, close, toggle, render, isOpen: () => ui.open };
+}
+
+// === src/ui/entry.js ===
+// 魔法棒菜单（#extensionsMenu）入口挂载
+
+function mountMagicWandEntry(onOpen) {
+  function ensureEntry() {
+    const menu = doc.getElementById('extensionsMenu');
+    if (!menu) return false;
+    if (doc.getElementById(MENU_ITEM_ID)) return true;
+
+    const item = doc.createElement('div');
+    item.id = MENU_ITEM_ID;
+    item.className = 'list-group-item flex-container flexGap5 interactable';
+    item.tabIndex = 0;
+    item.setAttribute('role', 'button');
+    item.innerHTML = `<i class="fa-solid fa-calendar-days extensionsMenuExtensionButton"></i><span>剧情日历</span>`;
+
+    item.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        const menuEl = doc.getElementById('extensionsMenu');
+        if (menuEl) menuEl.style.display = 'none';
+      } catch {}
+      try {
+        onOpen();
+      } catch (err) {
+        notify('error', `打开日历失败：${err?.message || err}`);
+      }
+    }, { signal: rootAbort.signal });
+
+    menu.appendChild(item);
+    return true;
+  }
+
+  ensureEntry();
+
+  // 监听 DOM 变化，防止酒馆重建 #extensionsMenu 时入口丢失
+  const observer = new (host.MutationObserver || MutationObserver)(() => {
+    if (!doc.getElementById(MENU_ITEM_ID) && doc.getElementById('extensionsMenu')) {
+      ensureEntry();
+    }
+  });
+  observer.observe(doc.body, { childList: true, subtree: true });
+  onDispose(() => observer.disconnect());
+}
+
+// === src/index.js ===
+// ST-Calendar 主入口
+
+async function bootstrap() {
+  const store = createCalendarStore();
+  await store.init();
+
+  const calendarReader = createCalendarReader({ store });
+  const aiService = createCalendarAiService({ store });
+  const injector = createPromptInjector({ store, calendarReader });
+  const panel = createCalendarPanel({ store, calendarReader, aiService, injector });
+
+  injector.bindEvents();
+  injector.syncPrompts();
+
+  mountMagicWandEntry(() => panel.toggle());
+
+  // 暴露跨脚本公共接口（方便与其他酒馆脚本联动）
+  const publicApi = {
+    version: BUILD_HASH,
+    open: () => panel.open(),
+    close: () => panel.close(),
+    toggle: () => panel.toggle(),
+    getMonth: (offset = 0) => calendarReader.month(offset),
+    getCalendarContext: (query = '') => calendarReader.context(query),
+    getWeather: () => calendarReader.weatherPrompt(),
+    getWorkdayPrompt: () => calendarReader.workdayPrompt(),
+    syncPrompts: () => injector.syncPrompts(),
+  };
+
+  host.STCalendar = publicApi;
+  onDispose(() => {
+    if (host.STCalendar === publicApi) delete host.STCalendar;
+  });
+
+  console.log(`[ST-Calendar] Loaded (build ${BUILD_HASH})`);
+}
+
+bootstrap().catch(err => {
+  console.error('[ST-Calendar] Bootstrap failed:', err);
+  notify('error', `剧情日历初始化失败：${err?.message || err}`);
+});
+
+})();
