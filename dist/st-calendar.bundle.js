@@ -1,7 +1,7 @@
-// ST-Calendar Bundle | build a31f27fe | 2026-12-15T22:08:12.877Z
+// ST-Calendar Bundle | build 45f9cbee | 2026-12-15T22:22:01.093Z
 (function () {
   'use strict';
-  const BUILD_HASH = 'a31f27fe';
+  const BUILD_HASH = '45f9cbee';
 
 // === src/constants.js ===
 // ST-Calendar 常量与配置键
@@ -2075,7 +2075,7 @@ function defaultGlobalState() {
   return {
     customPresets: [],
     aiConfig: {
-      // '__auto__' 自动优先柏宝书/柏宝绘渠道，否则自定义；'__custom__' 独立副 API；'__main__' 跟随主接口；或具体渠道 key
+      // '__auto__' 自动优先柏宝书/柏宝绘渠道；'__custom__' 独立副 API；'__main__' 跟随主接口；或具体渠道 key
       channelKey: '__auto__',
       customApi: {
         url: '',
@@ -2084,6 +2084,10 @@ function defaultGlobalState() {
         temperature: 0.8,
         maxTokens: 2048,
         stream: false,
+      },
+      prompts: {
+        festival: '',
+        schedule: '',
       },
     },
     injectConfig: {
@@ -2136,6 +2140,10 @@ function createCalendarStore() {
           customApi: {
             ...def.aiConfig.customApi,
             ...(saved.aiConfig?.customApi || {}),
+          },
+          prompts: {
+            ...def.aiConfig.prompts,
+            ...(saved.aiConfig?.prompts || {}),
           },
         },
         injectConfig: {
@@ -2209,6 +2217,10 @@ function createCalendarStore() {
         customApi: {
           ...globalState.aiConfig.customApi,
           ...(patch.customApi || {}),
+        },
+        prompts: {
+          ...globalState.aiConfig.prompts,
+          ...(patch.prompts || {}),
         },
       };
       await saveGlobal();
@@ -2663,6 +2675,10 @@ function createCalendarAiService({ store }) {
   return {
     discoverChannels: discoverBaibaiChannels,
     resolveChannel,
+    getDefaultPrompts: () => ({
+      festival: PROMPT_FESTIVAL_CONCEIVE,
+      schedule: PROMPT_SCHEDULE_DEDUCE,
+    }),
     async fetchModels(url, apiKey) {
       const ctx = getStContext();
       if (!ctx) throw new Error('SillyTavern 上下文不可用');
@@ -2720,8 +2736,9 @@ function createCalendarAiService({ store }) {
         `请构想 ${Math.max(1, Math.min(8, Number(count) || 3))} 个契合世界观的节日或纪念日，只返回 JSON。`,
       ].filter(Boolean).join('\n\n');
 
+      const customSys = String(store.getGlobal().aiConfig?.prompts?.festival || '').trim();
       const reply = await requestCompletion([
-        { role: 'system', content: PROMPT_FESTIVAL_CONCEIVE },
+        { role: 'system', content: customSys || PROMPT_FESTIVAL_CONCEIVE },
         { role: 'user', content: userParts },
       ]);
       const parsed = parseAiJsonObject(reply);
@@ -2755,8 +2772,9 @@ function createCalendarAiService({ store }) {
         `【推演要求】推演接下来 ${Math.max(1, Math.min(14, Number(days) || 3))} 天的日程，重点偏好：${focus || '全部'}。只返回 JSON。`,
       ].filter(Boolean).join('\n\n');
 
+      const customSys = String(store.getGlobal().aiConfig?.prompts?.schedule || '').trim();
       const reply = await requestCompletion([
-        { role: 'system', content: PROMPT_SCHEDULE_DEDUCE },
+        { role: 'system', content: customSys || PROMPT_SCHEDULE_DEDUCE },
         { role: 'user', content: userParts },
       ]);
       const parsed = parseAiJsonObject(reply);
@@ -2867,22 +2885,165 @@ function createPromptInjector({ store, calendarReader }) {
   };
 }
 
+// === src/hot-reload.js ===
+// 手机端友好的一键原地热更新（配合 loader.js 的 IndexedDB 缓存）
+
+const LOADER_IDB_NAME = 'st_calendar_loader_db';
+const LOADER_IDB_STORE = 'kv';
+
+function openLoaderCacheDB() {
+  return new Promise((resolve, reject) => {
+    try {
+      const idb = host.indexedDB || window.indexedDB;
+      if (!idb) return reject(new Error('IndexedDB unavailable'));
+      const req = idb.open(LOADER_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(LOADER_IDB_STORE)) {
+          req.result.createObjectStore(LOADER_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+async function saveLoaderCache(code, hash) {
+  try {
+    const db = await openLoaderCacheDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(LOADER_IDB_STORE, 'readwrite');
+      const s = tx.objectStore(LOADER_IDB_STORE);
+      s.put(code, 'loader_bundle_code');
+      s.put(hash, 'loader_bundle_hash');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {}
+  try { host.localStorage?.setItem('st_calendar_loader_hash', hash); } catch {}
+}
+
+function fetchTextWithTimeout(url, timeoutMs = 6000) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const timer = host.setTimeout(() => {
+      if (done) return;
+      done = true;
+      reject(new Error('timeout'));
+    }, timeoutMs);
+    hostFetch(url, { cache: 'no-store' })
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.text();
+      })
+      .then(text => {
+        if (done) return;
+        done = true;
+        host.clearTimeout(timer);
+        resolve(text);
+      })
+      .catch(err => {
+        if (done) return;
+        done = true;
+        host.clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
+function firstFulfilledPromise(promises) {
+  return new Promise((resolve, reject) => {
+    let pending = promises.length;
+    let firstErr = null;
+    if (!pending) return reject(new Error('empty'));
+    promises.forEach(p => {
+      Promise.resolve(p).then(resolve, err => {
+        if (!firstErr) firstErr = err;
+        pending -= 1;
+        if (pending === 0) reject(firstErr || new Error('all failed'));
+      });
+    });
+  });
+}
+
+let reloadInFlight = false;
+
+async function checkAndHotReload({ wasOpen = true, silentNoUpdate = false } = {}) {
+  if (reloadInFlight) return { updated: false, busy: true };
+  reloadInFlight = true;
+  try {
+    let sha = null;
+    try {
+      const raw = await fetchTextWithTimeout(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/commits/${REPO_BRANCH}`, 4000);
+      const json = JSON.parse(raw);
+      if (json && typeof json.sha === 'string' && json.sha.length >= 7) sha = json.sha;
+    } catch {}
+
+    const buildUrls = (relPath) => {
+      const ref = sha || REPO_BRANCH;
+      const bust = sha ? '' : `?t=${Date.now()}`;
+      return [
+        `https://fastly.jsdelivr.net/gh/${REPO_OWNER}/${REPO_NAME}@${ref}/${relPath}${bust}`,
+        `https://gcore.jsdelivr.net/gh/${REPO_OWNER}/${REPO_NAME}@${ref}/${relPath}${bust}`,
+        `https://testingcf.jsdelivr.net/gh/${REPO_OWNER}/${REPO_NAME}@${ref}/${relPath}${bust}`,
+        `https://cdn.jsdelivr.net/gh/${REPO_OWNER}/${REPO_NAME}@${ref}/${relPath}${bust}`,
+        `https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${ref}/${relPath}${bust}`,
+      ];
+    };
+
+    const verRaw = await firstFulfilledPromise(buildUrls(VERSION_PATH).map(u => fetchTextWithTimeout(u, 6000)));
+    const ver = JSON.parse(verRaw);
+    const remoteHash = String(ver?.buildHash || '').trim();
+    if (!remoteHash || remoteHash.toLowerCase() === String(BUILD_HASH).toLowerCase()) {
+      if (!silentNoUpdate) notify('info', `已是最新版本 (${BUILD_HASH})`);
+      return { updated: false };
+    }
+
+    const code = await firstFulfilledPromise(buildUrls(BUNDLE_PATH).map(u => fetchTextWithTimeout(u, 7000)));
+    const head = String(code || '').slice(0, 240);
+    const match = /ST-Calendar Bundle[^|]*\|\s*build\s+([0-9a-f]{6,40})/i.exec(head);
+    if (!code || code.length < 200 || !match || match[1].toLowerCase() !== remoteHash.toLowerCase()) {
+      throw new Error('远端脚本校验失败');
+    }
+
+    await saveLoaderCache(code, remoteHash);
+    host.__ST_CALENDAR_REOPEN__ = Boolean(wasOpen);
+    const oldHash = BUILD_HASH;
+    cleanupRuntime();
+    const fn = new Function(code);
+    fn();
+    notify('success', `已热更新：${oldHash} → ${remoteHash}`);
+    return { updated: true, from: oldHash, to: remoteHash };
+  } catch (err) {
+    if (!silentNoUpdate) notify('warning', `检查更新失败：${err?.message || err}`);
+    return { updated: false, error: err };
+  } finally {
+    reloadInFlight = false;
+  }
+}
+
 // === src/ui/icons.js ===
 // 零原生 Emoji 纯 SVG 图标库（UI 图标 + 天气图标）
 
 function uiIcon(name) {
   const icons = {
     calendar: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2.5"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+    today: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2.5"/><path d="M16 2v4M8 2v4M3 10h18"/><circle cx="12" cy="15.5" r="2" fill="currentColor" stroke="none"/></svg>',
+    month: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
     sparkles: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 3v3M20.5 4.5h-3M5 17v2.5M6.25 18.25h-2.5"/></svg>',
     tuning: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>',
     close: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>',
     prev: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
     next: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>',
-    plus: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>',
     edit: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>',
-    refresh: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
     lock: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
-    check: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
+    check: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
+    undo: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
   };
   return icons[name] || '';
 }
@@ -2890,31 +3051,31 @@ function uiIcon(name) {
 function weatherSvgIcon(type) {
   const t = String(type || 'sunny');
   if (t === 'sunny' || t === 'sunny_hot') {
-    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+    return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
   }
   if (t === 'partly_cloudy') {
-    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v2M4.93 4.93l1.41 1.41M20 12h2M17.66 6.34l1.41-1.41"/><path d="M16 12a4 4 0 0 0-7.46-2"/><path d="M7 19h10a4 4 0 0 0 0-8h-1.26A6 6 0 1 0 7 19z"/></svg>';
+    return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v2M4.93 4.93l1.41 1.41M20 12h2M17.66 6.34l1.41-1.41"/><path d="M16 12a4 4 0 0 0-7.46-2"/><path d="M7 19h10a4 4 0 0 0 0-8h-1.26A6 6 0 1 0 7 19z"/></svg>';
   }
   if (t === 'cloudy' || t === 'overcast') {
-    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.7 8.5 4.5 4.5 0 0 0 6.5 19z"/></svg>';
+    return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.7 8.5 4.5 4.5 0 0 0 6.5 19z"/></svg>';
   }
   if (t === 'thunderstorm') {
-    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 16h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7 7.2 4 4 0 0 0 6.5 16z"/><path d="M13 13l-2.5 5H13l-1.5 4"/></svg>';
+    return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 16h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7 7.2 4 4 0 0 0 6.5 16z"/><path d="M13 13l-2.5 5H13l-1.5 4"/></svg>';
   }
   if (t.includes('rain') || t.includes('drizzle') || t === 'sleet') {
-    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 15h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7 6.2 4 4 0 0 0 6.5 15z"/><path d="M8 19l-1 2M12 19l-1 2M16 19l-1 2"/></svg>';
+    return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 15h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7 6.2 4 4 0 0 0 6.5 15z"/><path d="M8 19l-1 2M12 19l-1 2M16 19l-1 2"/></svg>';
   }
   if (t.includes('snow')) {
-    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 15h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7 6.2 4 4 0 0 0 6.5 15z"/><path d="M8 19h.01M12 19h.01M16 19h.01M10 21h.01M14 21h.01"/></svg>';
+    return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 15h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7 6.2 4 4 0 0 0 6.5 15z"/><path d="M8 19h.01M12 19h.01M16 19h.01M10 21h.01M14 21h.01"/></svg>';
   }
   if (t === 'foggy' || t === 'windy') {
-    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h13a3 3 0 1 0-3-3"/><path d="M3 14h16a3 3 0 1 1-3 3"/><path d="M3 18h9"/></svg>';
+    return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h13a3 3 0 1 0-3-3"/><path d="M3 14h16a3 3 0 1 1-3 3"/><path d="M3 18h9"/></svg>';
   }
-  return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>';
+  return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>';
 }
 
 // === src/ui/styles.js ===
-// SmartTheme 自适应样式：防透底、手机端 100dvh 锁死、屏蔽 ST 复选框伪元素
+// SmartTheme 自适应精进样式：极简无杂音、防透底、手机端 100dvh 锁死、屏蔽 ST 复选框伪元素
 
 function injectCalendarStyles() {
   if (doc.getElementById(STYLE_ID)) return;
@@ -2922,12 +3083,12 @@ function injectCalendarStyles() {
   style.id = STYLE_ID;
   style.textContent = `
 #${ROOT_ID} {
-  --stc-bg: rgb(from var(--SmartThemeChatTintColor, #1a1b20) r g b / 0.96);
-  --stc-surface: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 7%, transparent);
-  --stc-surface-2: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 12%, transparent);
-  --stc-border: color-mix(in srgb, var(--SmartThemeBorderColor, #6b7280) 38%, transparent);
+  --stc-bg: rgb(from var(--SmartThemeChatTintColor, #18191e) r g b / 0.96);
+  --stc-surface: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 6%, transparent);
+  --stc-surface-2: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 11%, transparent);
+  --stc-border: color-mix(in srgb, var(--SmartThemeBorderColor, #6b7280) 32%, transparent);
   --stc-text: var(--SmartThemeBodyColor, #e5e7eb);
-  --stc-muted: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 62%, transparent);
+  --stc-muted: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 56%, transparent);
   --stc-accent: var(--SmartThemeQuoteColor, #c89b6d);
   --stc-danger: #e05d5d;
   --stc-festival: #d97757;
@@ -2942,8 +3103,8 @@ function injectCalendarStyles() {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.56);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   padding: env(safe-area-inset-top, 12px) 12px env(safe-area-inset-bottom, 12px) 12px;
   box-sizing: border-box;
   font-family: var(--mainFontFamily, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
@@ -2968,12 +3129,12 @@ function injectCalendarStyles() {
 }
 
 .stc-shell {
-  width: min(560px, 100%);
-  max-height: min(86dvh, 780px);
+  width: min(520px, 100%);
+  max-height: min(86dvh, 760px);
   background: var(--stc-bg);
   border: 1px solid var(--stc-border);
-  border-radius: 16px;
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
+  border-radius: 18px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -3015,7 +3176,8 @@ function injectCalendarStyles() {
 .stc-title {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 650;
+  letter-spacing: 0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3032,19 +3194,36 @@ function injectCalendarStyles() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
   border: 1px solid transparent;
   background: var(--stc-surface);
   color: var(--stc-text);
   cursor: pointer;
   padding: 0;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
 }
 .stc-icon-btn:hover {
   background: var(--stc-surface-2);
   border-color: var(--stc-border);
+}
+.stc-icon-btn:active {
+  transform: scale(0.95);
+}
+.stc-icon-btn.is-sm {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.stc-icon-btn.is-danger {
+  color: var(--stc-danger);
+}
+.stc-icon-btn.is-spinning svg {
+  animation: stc-spin 0.8s linear infinite;
+}
+@keyframes stc-spin {
+  to { transform: rotate(360deg); }
 }
 
 .stc-btn {
@@ -3052,8 +3231,8 @@ function injectCalendarStyles() {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 6px 12px;
-  border-radius: 8px;
+  padding: 7px 14px;
+  border-radius: 9px;
   border: 1px solid var(--stc-border);
   background: var(--stc-surface);
   color: var(--stc-text);
@@ -3067,7 +3246,7 @@ function injectCalendarStyles() {
   background: var(--stc-surface-2);
 }
 .stc-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 .stc-btn-primary {
@@ -3081,18 +3260,21 @@ function injectCalendarStyles() {
 }
 .stc-btn-danger {
   color: var(--stc-danger);
-  border-color: color-mix(in srgb, var(--stc-danger) 45%, transparent);
+  border-color: color-mix(in srgb, var(--stc-danger) 42%, transparent);
 }
 .stc-btn-sm {
-  padding: 4px 9px;
+  padding: 5px 10px;
   font-size: 12px;
 }
 
 .stc-body {
   flex: 1;
   overflow-y: auto;
-  padding: 14px 16px 20px;
-  scrollbar-width: thin;
+  padding: 14px 16px 22px;
+  scrollbar-width: none;
+}
+.stc-body::-webkit-scrollbar {
+  display: none;
 }
 
 .stc-month-bar {
@@ -3110,7 +3292,7 @@ function injectCalendarStyles() {
   color: var(--stc-muted);
 }
 .stc-month-center h2 {
-  margin: 2px 0 0;
+  margin: 1px 0 0;
   font-size: 18px;
   font-weight: 650;
 }
@@ -3118,7 +3300,7 @@ function injectCalendarStyles() {
 .stc-grid {
   display: grid;
   grid-template-columns: repeat(var(--stc-cols, 7), minmax(0, 1fr));
-  gap: 4px;
+  gap: 5px;
   margin-bottom: 14px;
 }
 .stc-weekday {
@@ -3134,8 +3316,8 @@ function injectCalendarStyles() {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-height: 42px;
-  border-radius: 9px;
+  min-height: 44px;
+  border-radius: 10px;
   border: 1px solid transparent;
   background: var(--stc-surface);
   color: var(--stc-text);
@@ -3177,9 +3359,8 @@ function injectCalendarStyles() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 8px;
-  padding: 8px 0 10px;
+  padding: 10px 0 8px;
   border-top: 1px solid var(--stc-border);
 }
 .stc-detail-left {
@@ -3197,7 +3378,7 @@ function injectCalendarStyles() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--stc-border);
   background: var(--stc-surface);
@@ -3219,26 +3400,26 @@ function injectCalendarStyles() {
   text-align: center;
   font-size: 12.5px;
   color: var(--stc-muted);
-  padding: 18px 8px;
+  padding: 20px 10px;
   background: var(--stc-surface);
-  border-radius: 10px;
+  border-radius: 12px;
 }
 .stc-event {
   display: flex;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--stc-surface);
   border: 1px solid var(--stc-border);
 }
 .stc-event.is-done {
-  opacity: 0.62;
+  opacity: 0.58;
 }
 .stc-event.is-done h3 {
   text-decoration: line-through;
 }
 .stc-event-bar {
-  width: 4px;
+  width: 3.5px;
   border-radius: 4px;
   flex-shrink: 0;
   background: var(--stc-accent);
@@ -3259,7 +3440,7 @@ function injectCalendarStyles() {
 }
 .stc-event-top h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   word-break: break-word;
 }
@@ -3280,23 +3461,21 @@ function injectCalendarStyles() {
   display: block;
   font-size: 11.5px;
   color: var(--stc-muted);
-  margin-top: 3px;
+  margin-top: 2px;
 }
 .stc-event-note {
   margin: 5px 0 0;
   font-size: 12.5px;
   line-height: 1.45;
-  color: var(--stc-text);
   opacity: 0.9;
 }
 
-/* 表单与子弹窗 */
 .stc-card {
   background: var(--stc-surface);
   border: 1px solid var(--stc-border);
   border-radius: 12px;
   padding: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 .stc-label {
   display: block;
@@ -3308,8 +3487,8 @@ function injectCalendarStyles() {
 .stc-select,
 .stc-textarea {
   width: 100%;
-  padding: 7px 9px;
-  border-radius: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
   border: 1px solid var(--stc-border);
   background: color-mix(in srgb, var(--stc-bg) 82%, #000 18%);
   color: var(--stc-text);
@@ -3344,20 +3523,20 @@ function injectCalendarStyles() {
 .stc-submodal-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.54);
+  background: rgba(0, 0, 0, 0.56);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 14px;
+  padding: 12px;
   z-index: 20;
 }
 .stc-submodal {
-  width: min(480px, 100%);
+  width: min(460px, 100%);
   max-height: 92%;
   background: var(--stc-bg);
   border: 1px solid var(--stc-border);
-  border-radius: 14px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
+  border-radius: 16px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -3366,29 +3545,39 @@ function injectCalendarStyles() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--stc-border);
 }
 .stc-submodal-body {
-  padding: 12px;
+  padding: 12px 14px 16px;
   overflow-y: auto;
   flex: 1;
+  scrollbar-width: none;
 }
+.stc-submodal-body::-webkit-scrollbar {
+  display: none;
+}
+
 .stc-tabs {
   display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.stc-tabs::-webkit-scrollbar {
+  display: none;
 }
 .stc-tab {
-  padding: 5px 9px;
-  border-radius: 7px;
+  padding: 6px 10px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--stc-muted);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
 }
 .stc-tab.is-active {
   background: var(--stc-surface-2);
@@ -3403,8 +3592,8 @@ function injectCalendarStyles() {
 .stc-day-pill {
   flex: 1;
   min-width: 0;
-  padding: 6px 0;
-  border-radius: 7px;
+  padding: 7px 0;
+  border-radius: 8px;
   border: 1px solid var(--stc-border);
   background: var(--stc-surface);
   color: var(--stc-text);
@@ -3423,7 +3612,7 @@ function injectCalendarStyles() {
   align-items: flex-start;
   gap: 9px;
   padding: 9px 10px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--stc-surface);
   border: 1px solid var(--stc-border);
   margin-top: 8px;
@@ -3453,7 +3642,7 @@ function injectCalendarStyles() {
 }
 
 // === src/ui/panel.js ===
-// 独立日历面板 UI 与事件交互
+// 独立日历面板 UI 与事件交互（精简图标、自定义 API 按需展开、可编辑 AI 提示词、一键热更新）
 
 function createCalendarPanel({ store, calendarReader, aiService, injector }) {
   injectCalendarStyles();
@@ -3478,8 +3667,9 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     draft: null,
     settingsOpen: false,
     settingsTab: 'api', // 'api' | 'weather' | 'workday' | 'presets' | 'custom'
+    selectedChannelKey: null, // 本地临时选中状态，控制自定义 API 折叠展开
     aiOpen: false,
-    aiTab: 'festivals',
+    aiTab: 'festivals', // 'festivals' | 'schedules' | 'prompts'
     aiSetting: '',
     aiCount: 3,
     aiDays: 3,
@@ -3491,7 +3681,8 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     fetchedModels: [],
     fetchingModels: false,
     testingApi: false,
-    confirmModal: null, // { title, message, onConfirm }
+    reloading: false,
+    confirmModal: null,
   };
 
   function getActiveMonth() {
@@ -3507,6 +3698,8 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     const injectCfg = globalState.injectConfig || {};
     const channels = aiService.discoverChannels();
     const activeChannel = aiService.resolveChannel();
+    const curChannelKey = ui.selectedChannelKey ?? aiCfg.channelKey ?? '__auto__';
+    const isCustomMode = curChannelKey === '__custom__';
 
     const calDesc = calState.descriptor || {};
     const currentCountry = String(calDesc.country || 'CN');
@@ -3534,97 +3727,89 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     let bodyHtml = '';
 
     if (tab === 'api') {
-      const showCustomFields = aiCfg.channelKey === '__custom__' || (aiCfg.channelKey === '__auto__' && channels.length === 0);
       bodyHtml = `
         <div class="stc-hint" style="margin-bottom:8px;">
-          当前生效渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong>
-          ${getBaiBaiBookApi() ? ' · 已检测到柏宝书（自动联动时间、地点与剧情记忆）' : ''}
+          当前渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong>
+          ${getBaiBaiBookApi() ? ' · 已联动柏宝书' : ''}
         </div>
 
-        <label class="stc-label" for="stc-ai-channel">AI 构想 / 推演接口渠道</label>
+        <label class="stc-label" for="stc-ai-channel">副 API 渠道</label>
         <select id="stc-ai-channel" class="stc-select">
-          <option value="__auto__" ${aiCfg.channelKey === '__auto__' ? 'selected' : ''}>自动选择（优先柏宝书/柏宝绘，其次独立副 API）</option>
+          <option value="__auto__" ${curChannelKey === '__auto__' ? 'selected' : ''}>自动（优先柏宝书 / 柏宝绘）</option>
           ${channels.length ? `
-            <optgroup label="已自动发现的柏宝书 / 柏宝绘渠道">
+            <optgroup label="柏宝书 / 柏宝绘渠道">
               ${channels.map(ch => `
-                <option value="${escapeHtml(ch.key)}" ${aiCfg.channelKey === ch.key ? 'selected' : ''}>[${escapeHtml(ch.sourceLabel)}] ${escapeHtml(ch.name)} (${escapeHtml(ch.model)})</option>
+                <option value="${escapeHtml(ch.key)}" ${curChannelKey === ch.key ? 'selected' : ''}>[${escapeHtml(ch.sourceLabel)}] ${escapeHtml(ch.name)} (${escapeHtml(ch.model)})</option>
               `).join('')}
             </optgroup>
           ` : ''}
-          <option value="__custom__" ${aiCfg.channelKey === '__custom__' ? 'selected' : ''}>独立副 API（手动填写下方参数）</option>
-          <option value="__main__" ${aiCfg.channelKey === '__main__' ? 'selected' : ''}>跟随酒馆主接口（generateRaw）</option>
+          <option value="__custom__" ${isCustomMode ? 'selected' : ''}>自定义 API</option>
+          <option value="__main__" ${curChannelKey === '__main__' ? 'selected' : ''}>跟随主接口</option>
         </select>
 
-        <div id="stc-custom-api-box" style="margin-top:10px; ${showCustomFields ? '' : 'opacity:0.75;'}">
-          <label class="stc-label" for="stc-api-url">独立副 API 地址（OpenAI 兼容，如 https://api.xxx.com/v1）</label>
-          <input id="stc-api-url" class="stc-input" type="text" placeholder="https://api.openai.com/v1" value="${escapeHtml(customApi.url || '')}">
+        ${isCustomMode ? `
+          <div id="stc-custom-api-box" class="stc-card" style="margin-top:10px;">
+            <label class="stc-label" for="stc-api-url" style="margin-top:0;">接口地址（OpenAI 兼容）</label>
+            <input id="stc-api-url" class="stc-input" type="text" placeholder="https://api.openai.com/v1" value="${escapeHtml(customApi.url || '')}">
 
-          <label class="stc-label" for="stc-api-key">API Key</label>
-          <input id="stc-api-key" class="stc-input" type="password" placeholder="sk-..." value="${escapeHtml(customApi.key || '')}">
+            <label class="stc-label" for="stc-api-key">API Key</label>
+            <input id="stc-api-key" class="stc-input" type="password" placeholder="sk-..." value="${escapeHtml(customApi.key || '')}">
 
-          <label class="stc-label" for="stc-api-model">模型名称</label>
-          <div style="display:flex; gap:6px;">
-            <input id="stc-api-model" class="stc-input" type="text" placeholder="例如 gemini-2.5-flash / gpt-4o-mini" value="${escapeHtml(customApi.model || '')}" list="stc-model-datalist" style="flex:1;">
-            <datalist id="stc-model-datalist">
-              ${ui.fetchedModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
-            </datalist>
-            <button type="button" class="stc-btn stc-btn-sm" data-action="fetch-models" ${ui.fetchingModels ? 'disabled' : ''}>${ui.fetchingModels ? '拉取中...' : '拉取模型'}</button>
-          </div>
-
-          <div class="stc-row" style="margin-top:6px;">
-            <div>
-              <label class="stc-label" for="stc-api-temp">温度</label>
-              <input id="stc-api-temp" class="stc-input" type="number" step="0.1" min="0" max="2" inputmode="decimal" value="${customApi.temperature ?? 0.8}">
+            <label class="stc-label" for="stc-api-model">模型</label>
+            <div style="display:flex; gap:6px;">
+              <input id="stc-api-model" class="stc-input" type="text" placeholder="gemini-2.5-flash / gpt-4o-mini" value="${escapeHtml(customApi.model || '')}" list="stc-model-datalist" style="flex:1;">
+              <datalist id="stc-model-datalist">
+                ${ui.fetchedModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+              </datalist>
+              <button type="button" class="stc-btn stc-btn-sm" data-action="fetch-models" ${ui.fetchingModels ? 'disabled' : ''}>${ui.fetchingModels ? '拉取中' : '拉取'}</button>
             </div>
-            <div>
-              <label class="stc-label" for="stc-api-tokens">最大回复 Token</label>
-              <input id="stc-api-tokens" class="stc-input" type="number" min="256" max="16384" inputmode="numeric" value="${customApi.maxTokens ?? 2048}">
+
+            <div class="stc-row" style="margin-top:6px;">
+              <div>
+                <label class="stc-label" for="stc-api-temp">温度</label>
+                <input id="stc-api-temp" class="stc-input" type="number" step="0.1" min="0" max="2" inputmode="decimal" value="${customApi.temperature ?? 0.8}">
+              </div>
+              <div>
+                <label class="stc-label" for="stc-api-tokens">最大 Token</label>
+                <input id="stc-api-tokens" class="stc-input" type="number" min="256" max="16384" inputmode="numeric" value="${customApi.maxTokens ?? 2048}">
+              </div>
             </div>
           </div>
-        </div>
+        ` : ''}
 
         <div class="stc-row-flex" style="margin-top:10px;">
-          <button type="button" class="stc-btn stc-btn-sm" data-action="test-api" ${ui.testingApi ? 'disabled' : ''}>${ui.testingApi ? '测试中...' : '测试当前渠道连通性'}</button>
-          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-api-inject">保存接口与注入配置</button>
+          <button type="button" class="stc-btn stc-btn-sm" data-action="test-api" ${ui.testingApi ? 'disabled' : ''}>${ui.testingApi ? '测试中...' : '测试连通'}</button>
+          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-api-inject">保存</button>
         </div>
 
         <hr class="stc-divider">
-        <div style="font-size:13px; font-weight:600; margin-bottom:8px;">主对话上下文自动注入</div>
+        <div style="font-size:12.5px; font-weight:600; margin-bottom:8px;">上下文自动注入</div>
 
         <div class="stc-row-flex" style="margin-bottom:8px;">
-          <div>
-            <div style="font-size:12.5px;">注入日历线索（节日 / 纪念日 / 多日行程）</div>
-            <div class="stc-hint">自动将近期日历事件注入主对话上下文</div>
-          </div>
+          <span style="font-size:12.5px;">日历线索</span>
           <input id="stc-inj-cal" type="checkbox" class="stc-switch" ${injectCfg.injectCalendar ? 'checked' : ''}>
         </div>
 
         <div class="stc-row-flex" style="margin-bottom:8px;">
-          <div>
-            <div style="font-size:12.5px;">注入作息与节假日感知</div>
-            <div class="stc-hint">结合剧情时间与工作日/休息日配置注入状态</div>
-          </div>
+          <span style="font-size:12.5px;">作息与节假日</span>
           <input id="stc-inj-workday" type="checkbox" class="stc-switch" ${injectCfg.injectWorkday ? 'checked' : ''}>
         </div>
 
         <div class="stc-row-flex" style="margin-bottom:8px;">
-          <div>
-            <div style="font-size:12.5px;">注入当前环境天气与节气</div>
-            <div class="stc-hint">结合地点、季节或剧情锁定天气注入环境描述</div>
-          </div>
+          <span style="font-size:12.5px;">环境天气与节气</span>
           <input id="stc-inj-weather" type="checkbox" class="stc-switch" ${injectCfg.injectWeather ? 'checked' : ''}>
         </div>
 
         <div class="stc-row">
           <div>
-            <label class="stc-label" for="stc-inj-depth">注入深度（Depth）</label>
+            <label class="stc-label" for="stc-inj-depth">深度</label>
             <input id="stc-inj-depth" class="stc-input" type="number" min="0" max="20" inputmode="numeric" value="${injectCfg.depth ?? 1}">
           </div>
           <div>
-            <label class="stc-label" for="stc-inj-pos">注入位置</label>
+            <label class="stc-label" for="stc-inj-pos">位置</label>
             <select id="stc-inj-pos" class="stc-select">
-              <option value="1" ${Number(injectCfg.position ?? 1) === 1 ? 'selected' : ''}>聊天记录内（In-Chat @ Depth）</option>
-              <option value="0" ${Number(injectCfg.position) === 0 ? 'selected' : ''}>主提示词后（After Main）</option>
+              <option value="1" ${Number(injectCfg.position ?? 1) === 1 ? 'selected' : ''}>聊天内（Depth）</option>
+              <option value="0" ${Number(injectCfg.position) === 0 ? 'selected' : ''}>主提示词后</option>
             </select>
           </div>
         </div>
@@ -3632,43 +3817,40 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     } else if (tab === 'weather') {
       bodyHtml = `
         <div class="stc-row-flex" style="padding-bottom:8px; border-bottom:1px dashed var(--stc-border);">
-          <div>
-            <div style="font-size:13px; font-weight:600;">启用环境天气</div>
-            <div class="stc-hint">支持现实气象与古代/架空四季模拟</div>
-          </div>
+          <span style="font-size:13px; font-weight:600;">启用环境天气</span>
           <input id="stc-we-enabled" type="checkbox" class="stc-switch" ${weatherConfig.enabled ? 'checked' : ''}>
         </div>
 
         <div class="stc-card" style="margin-top:10px; padding:8px 10px;">
           <div class="stc-row-flex">
-            <span class="stc-hint">当前识别地点：<strong style="color:var(--stc-text);">${escapeHtml(weatherInfo?.location || weatherConfig.defaultCity || '未识别')}</strong></span>
-            <span class="stc-tag">${escapeHtml(weatherInfo?.locationSourceLabel ? `来源：${weatherInfo.locationSourceLabel}` : (weatherConfig.defaultCity ? '来源：默认城市' : '未定位'))}</span>
+            <span class="stc-hint">地点：<strong style="color:var(--stc-text);">${escapeHtml(weatherInfo?.location || weatherConfig.defaultCity || '未识别')}</strong></span>
+            <span class="stc-tag">${escapeHtml(weatherInfo?.locationSourceLabel || (weatherConfig.defaultCity ? '默认城市' : '未定位'))}</span>
           </div>
         </div>
 
         <div class="stc-row">
           <div>
-            <label class="stc-label" for="stc-we-era">时代与文风</label>
+            <label class="stc-label" for="stc-we-era">文风</label>
             <select id="stc-we-era" class="stc-select">
-              <option value="auto" ${weatherConfig.worldEra === 'auto' ? 'selected' : ''}>自动（随历法纪元）</option>
-              <option value="modern" ${weatherConfig.worldEra === 'modern' ? 'selected' : ''}>现代模式（具体气温）</option>
-              <option value="ancient" ${weatherConfig.worldEra === 'ancient' ? 'selected' : ''}>古代模式（节气物候古辞）</option>
+              <option value="auto" ${weatherConfig.worldEra === 'auto' ? 'selected' : ''}>自动</option>
+              <option value="modern" ${weatherConfig.worldEra === 'modern' ? 'selected' : ''}>现代</option>
+              <option value="ancient" ${weatherConfig.worldEra === 'ancient' ? 'selected' : ''}>古代</option>
             </select>
           </div>
           <div>
             <label class="stc-label" for="stc-we-city">默认城市</label>
-            <input id="stc-we-city" class="stc-input" type="text" placeholder="未解析到地点时使用" value="${escapeHtml(weatherConfig.defaultCity || '北京')}">
+            <input id="stc-we-city" class="stc-input" type="text" placeholder="北京" value="${escapeHtml(weatherConfig.defaultCity || '北京')}">
           </div>
         </div>
 
         <div class="stc-row" style="margin-top:6px;">
           <div>
-            <label class="stc-label" for="stc-we-continuity">天气连续性 (%)</label>
+            <label class="stc-label" for="stc-we-continuity">连续性 (%)</label>
             <input id="stc-we-continuity" class="stc-input" type="number" min="0" max="100" inputmode="numeric" value="${weatherConfig.continuity ?? 80}">
           </div>
           <div style="display:flex; align-items:flex-end; padding-bottom:6px;">
             <label class="stc-row-flex" style="width:100%; cursor:pointer;">
-              <span style="font-size:12.5px;">二十四节气感知</span>
+              <span style="font-size:12.5px;">二十四节气</span>
               <input id="stc-we-solar" type="checkbox" class="stc-switch" ${weatherConfig.solarTermsEnabled !== false ? 'checked' : ''}>
             </label>
           </div>
@@ -3676,16 +3858,13 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
 
         <hr class="stc-divider">
         <div class="stc-row-flex" style="margin-bottom:6px;">
-          <div>
-            <div style="font-size:12.5px; font-weight:600;">剧情锁天气（${tMonth}月${tDay}日）</div>
-            <div class="stc-hint">针对当前选中日期强制固定天气与气温</div>
-          </div>
-          ${curLock ? `<button type="button" class="stc-btn stc-btn-sm stc-btn-danger" data-action="unlock-weather" data-date="${escapeHtml(tKey)}">解除锁定</button>` : ''}
+          <span style="font-size:12.5px; font-weight:600;">锁定天气（${tMonth}月${tDay}日）</span>
+          ${curLock ? `<button type="button" class="stc-btn stc-btn-sm stc-btn-danger" data-action="unlock-weather" data-date="${escapeHtml(tKey)}">解锁</button>` : ''}
         </div>
         ${curLock ? `
           <div class="stc-card" style="padding:7px 10px; display:flex; align-items:center; gap:6px; font-size:12.5px;">
             ${uiIcon('lock')}
-            <span>已锁定：${escapeHtml(curLock.cn)} ${curLock.temp}°C</span>
+            <span>${escapeHtml(curLock.cn)} ${curLock.temp}°C</span>
           </div>
         ` : `
           <div style="display:flex; gap:6px; align-items:center;">
@@ -3696,51 +3875,48 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
               <option value="overcast">阴天</option>
               <option value="light_rain">小雨</option>
               <option value="moderate_rain">中雨</option>
-              <option value="heavy_rain">大雨（极端）</option>
+              <option value="heavy_rain">大雨</option>
               <option value="thunderstorm">雷阵雨</option>
               <option value="light_snow">小雪</option>
-              <option value="heavy_snow">大暴雪（极端）</option>
-              <option value="sunny_hot">酷热烈日</option>
-              <option value="foggy">晨雾弥漫</option>
+              <option value="heavy_snow">暴雪</option>
+              <option value="sunny_hot">酷热</option>
+              <option value="foggy">晨雾</option>
             </select>
-            <input id="stc-we-lock-temp" class="stc-input" type="number" inputmode="numeric" value="20" style="width:68px;">
-            <button type="button" class="stc-btn stc-btn-sm" data-action="lock-weather" data-date="${escapeHtml(tKey)}">锁定此日</button>
+            <input id="stc-we-lock-temp" class="stc-input" type="number" inputmode="numeric" value="20" style="width:66px;">
+            <button type="button" class="stc-btn stc-btn-sm" data-action="lock-weather" data-date="${escapeHtml(tKey)}">锁定</button>
           </div>
         `}
 
         <hr class="stc-divider">
-        <label class="stc-label">自定义古地名映射（古地名 → 现代城市）</label>
+        <label class="stc-label">古地名映射（古地名 → 现代城市）</label>
         <div style="display:flex; gap:6px;">
-          <input id="stc-we-map-from" class="stc-input" type="text" placeholder="如：江东">
-          <input id="stc-we-map-to" class="stc-input" type="text" placeholder="如：南京">
-          <button type="button" class="stc-btn stc-btn-sm" data-action="add-weather-map">添加</button>
+          <input id="stc-we-map-from" class="stc-input" type="text" placeholder="江东">
+          <input id="stc-we-map-to" class="stc-input" type="text" placeholder="南京">
+          <button type="button" class="stc-icon-btn" data-action="add-weather-map" title="添加映射">${uiIcon('plus')}</button>
         </div>
         <div style="margin-top:8px; display:flex; flex-direction:column; gap:5px;">
           ${ancientLocationMap.map((item, idx) => `
-            <div class="stc-row-flex" style="padding:5px 8px; border-radius:7px; background:var(--stc-surface); font-size:12px;">
+            <div class="stc-row-flex" style="padding:5px 8px; border-radius:8px; background:var(--stc-surface); font-size:12px;">
               <span><strong>${escapeHtml(item.from)}</strong> → ${escapeHtml(item.to)}</span>
-              <button type="button" class="stc-icon-btn" style="width:24px; height:24px; color:var(--stc-danger);" data-action="remove-weather-map" data-index="${idx}">${uiIcon('close')}</button>
+              <button type="button" class="stc-icon-btn is-sm is-danger" data-action="remove-weather-map" data-index="${idx}" title="删除">${uiIcon('trash')}</button>
             </div>
           `).join('')}
-          ${ancientLocationMap.length === 0 ? '<div class="stc-hint" style="text-align:center; padding:4px 0;">已内置长安、临安、金陵、姑苏等数十处名城映射</div>' : ''}
+          ${ancientLocationMap.length === 0 ? '<div class="stc-hint" style="text-align:center; padding:4px 0;">已内置长安、临安、金陵、姑苏等映射</div>' : ''}
         </div>
 
         <div class="stc-row-flex" style="margin-top:12px;">
-          <button type="button" class="stc-btn stc-btn-sm" data-action="reroll-weather">${uiIcon('refresh')} 重新随机</button>
-          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-weather-config">保存天气配置</button>
+          <button type="button" class="stc-icon-btn" data-action="reroll-weather" title="重新随机天气">${uiIcon('refresh')}</button>
+          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-weather-config">保存</button>
         </div>
       `;
     } else if (tab === 'workday') {
       bodyHtml = `
         <div class="stc-row-flex" style="padding-bottom:8px; border-bottom:1px dashed var(--stc-border);">
-          <div>
-            <div style="font-size:13px; font-weight:600;">启用作息与节假日感知</div>
-            <div class="stc-hint">结合剧情时间与 24h 时段自动判断忙闲状态</div>
-          </div>
+          <span style="font-size:13px; font-weight:600;">启用作息感知</span>
           <input id="stc-w-enabled" type="checkbox" class="stc-switch" ${workdayConfig.enabled ? 'checked' : ''}>
         </div>
 
-        <label class="stc-label">工作日设置（未选中即休息日）</label>
+        <label class="stc-label">工作日（未选为休息日）</label>
         <div class="stc-pill-group">
           ${weekdayLabels.map(w => {
             const active = configuredWorkdays.has(w.id);
@@ -3749,22 +3925,22 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           }).join('')}
         </div>
 
-        <label class="stc-label" for="stc-w-overlap">节日与工作日重合时</label>
+        <label class="stc-label" for="stc-w-overlap">节日重合</label>
         <select id="stc-w-overlap" class="stc-select">
-          <option value="festival_overrides" ${workdayConfig.holidayOverlapStrategy !== 'overlap' ? 'selected' : ''}>节日优先（覆盖工作日）</option>
-          <option value="overlap" ${workdayConfig.holidayOverlapStrategy === 'overlap' ? 'selected' : ''}>重合叠加（两者均注入）</option>
+          <option value="festival_overrides" ${workdayConfig.holidayOverlapStrategy !== 'overlap' ? 'selected' : ''}>节日优先</option>
+          <option value="overlap" ${workdayConfig.holidayOverlapStrategy === 'overlap' ? 'selected' : ''}>重合叠加</option>
         </select>
 
-        <label class="stc-label" for="stc-w-work-prompt">工作日提示词</label>
+        <label class="stc-label" for="stc-w-work-prompt">工作日提示</label>
         <textarea id="stc-w-work-prompt" class="stc-textarea" rows="2">${escapeHtml(workdayConfig.workdayPrompt || '')}</textarea>
 
-        <label class="stc-label" for="stc-w-hol-prompt">节假日提示词</label>
+        <label class="stc-label" for="stc-w-hol-prompt">节假日提示</label>
         <textarea id="stc-w-hol-prompt" class="stc-textarea" rows="2">${escapeHtml(workdayConfig.holidayPrompt || '')}</textarea>
 
         <hr class="stc-divider">
         <div class="stc-row-flex" style="margin-bottom:6px;">
-          <span style="font-size:12.5px; font-weight:600;">24h 时段细化（可选）</span>
-          <button type="button" class="stc-btn stc-btn-sm" data-action="add-workday-slot">${uiIcon('plus')} 添加时段</button>
+          <span style="font-size:12.5px; font-weight:600;">24h 时段</span>
+          <button type="button" class="stc-icon-btn is-sm" data-action="add-workday-slot" title="添加时段">${uiIcon('plus')}</button>
         </div>
 
         <div id="stc-workday-slots" style="display:flex; flex-direction:column; gap:8px;">
@@ -3772,82 +3948,82 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
             <div class="stc-card" style="margin-bottom:0; padding:8px;" data-slot-index="${idx}">
               <div class="stc-row-flex" style="margin-bottom:6px;">
                 <select class="stc-select stc-slot-daytype" style="width:auto; padding:4px 6px; font-size:12px;">
-                  <option value="all" ${slot.dayType === 'all' ? 'selected' : ''}>每日通用</option>
-                  <option value="workday" ${slot.dayType === 'workday' ? 'selected' : ''}>仅工作日</option>
-                  <option value="holiday" ${slot.dayType === 'holiday' ? 'selected' : ''}>仅节假日</option>
-                  ${weekdayLabels.map(w => `<option value="${w.id}" ${String(slot.dayType) === String(w.id) ? 'selected' : ''}>仅${escapeHtml(w.name)}</option>`).join('')}
+                  <option value="all" ${slot.dayType === 'all' ? 'selected' : ''}>每日</option>
+                  <option value="workday" ${slot.dayType === 'workday' ? 'selected' : ''}>工作日</option>
+                  <option value="holiday" ${slot.dayType === 'holiday' ? 'selected' : ''}>节假日</option>
+                  ${weekdayLabels.map(w => `<option value="${w.id}" ${String(slot.dayType) === String(w.id) ? 'selected' : ''}>${escapeHtml(w.name)}</option>`).join('')}
                 </select>
                 <div style="display:flex; align-items:center; gap:4px;">
                   <input type="time" class="stc-input stc-slot-start" value="${escapeHtml(slot.startTime || '09:00')}" style="width:82px; padding:4px; font-size:12px;">
                   <span>-</span>
                   <input type="time" class="stc-input stc-slot-end" value="${escapeHtml(slot.endTime || '18:00')}" style="width:82px; padding:4px; font-size:12px;">
                 </div>
-                <button type="button" class="stc-icon-btn" style="width:26px; height:26px; color:var(--stc-danger);" data-action="remove-workday-slot" data-slot-index="${idx}">${uiIcon('close')}</button>
+                <button type="button" class="stc-icon-btn is-sm is-danger" data-action="remove-workday-slot" data-slot-index="${idx}" title="删除时段">${uiIcon('trash')}</button>
               </div>
-              <textarea class="stc-textarea stc-slot-prompt" rows="2" placeholder="该时段专属提示词...">${escapeHtml(slot.prompt || '')}</textarea>
+              <textarea class="stc-textarea stc-slot-prompt" rows="2" placeholder="时段提示词...">${escapeHtml(slot.prompt || '')}</textarea>
             </div>
           `).join('')}
-          ${timeSlots.length === 0 ? '<div class="stc-hint" style="text-align:center;">未配置时段，全天采用基础提示词</div>' : ''}
+          ${timeSlots.length === 0 ? '<div class="stc-hint" style="text-align:center;">未配置时段</div>' : ''}
         </div>
 
         <div class="stc-row-flex" style="margin-top:12px; justify-content:flex-end;">
-          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-workday-config">保存作息配置</button>
+          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-workday-config">保存</button>
         </div>
       `;
     } else if (tab === 'presets') {
       bodyHtml = `
-        <label class="stc-label" for="stc-s-country">选择预设历法与节假日库</label>
+        <label class="stc-label" for="stc-s-country">预设历法</label>
         <select id="stc-s-country" class="stc-select">
           ${customPresets.length ? `
-            <optgroup label="我的自定义历法">
+            <optgroup label="自定义历法">
               ${customPresets.map(p => `<option value="${escapeHtml(p.id)}" ${currentCountry === p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
             </optgroup>
           ` : ''}
-          <optgroup label="常用现代国家">
+          <optgroup label="常用国家">
             ${POPULAR_COUNTRIES.map(c => `<option value="${c.code}" ${currentCountry.toUpperCase() === c.code ? 'selected' : ''}>${escapeHtml(c.name)}${c.name !== c.en ? ` · ${escapeHtml(c.en)}` : ''}</option>`).join('')}
           </optgroup>
-          <optgroup label="全部国家与地区（Nager.Date）">
+          <optgroup label="全部地区">
             ${ALL_NAGER_COUNTRIES.filter(c => !POPULAR_COUNTRIES.some(p => p.code === c.code)).map(c => `<option value="${c.code}" ${currentCountry.toUpperCase() === c.code ? 'selected' : ''}>${escapeHtml(c.name)}${c.name !== c.en ? ` · ${escapeHtml(c.en)}` : ''}</option>`).join('')}
           </optgroup>
         </select>
 
         <label class="stc-label" for="stc-s-mode">应用方式</label>
         <select id="stc-s-mode" class="stc-select">
-          <option value="merge">保留当前自定义节日并合并</option>
-          <option value="replace">重置为该预设内容</option>
+          <option value="merge">保留现有节日并合并</option>
+          <option value="replace">替换为预设内容</option>
         </select>
 
         <div class="stc-row-flex" style="margin-top:10px; justify-content:flex-end;">
           ${isCustomSelected ? `<button type="button" class="stc-btn stc-btn-sm stc-btn-danger" style="margin-right:auto;" data-action="delete-custom-preset" data-preset-id="${escapeHtml(currentCountry)}">删除预设</button>` : ''}
-          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="apply-country-preset">应用预设</button>
+          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="apply-country-preset">应用</button>
         </div>
 
         <hr class="stc-divider">
-        <label class="stc-label" for="stc-s-save-name">将当前历法与节日存为新预设</label>
+        <label class="stc-label" for="stc-s-save-name">另存为预设</label>
         <div style="display:flex; gap:6px;">
-          <input id="stc-s-save-name" class="stc-input" type="text" placeholder="如：星历 / 我的世界历" maxlength="30">
-          <button type="button" class="stc-btn stc-btn-sm" data-action="save-as-preset">保存预设</button>
+          <input id="stc-s-save-name" class="stc-input" type="text" placeholder="预设名称" maxlength="30">
+          <button type="button" class="stc-btn stc-btn-sm" data-action="save-as-preset">保存</button>
         </div>
       `;
     } else if (tab === 'custom') {
       bodyHtml = `
         <div class="stc-row">
           <div>
-            <label class="stc-label" for="stc-c-title">历法名称</label>
-            <input id="stc-c-title" class="stc-input" type="text" placeholder="如：四季大陆历" value="${escapeHtml(calDesc.title || '')}" maxlength="30">
+            <label class="stc-label" for="stc-c-title">名称</label>
+            <input id="stc-c-title" class="stc-input" type="text" placeholder="四季历" value="${escapeHtml(calDesc.title || '')}" maxlength="30">
           </div>
           <div>
-            <label class="stc-label" for="stc-c-era">纪年标签</label>
-            <input id="stc-c-era" class="stc-input" type="text" placeholder="如：新历 / 帝国历" value="${escapeHtml(calDesc.era || '')}" maxlength="20">
+            <label class="stc-label" for="stc-c-era">纪年</label>
+            <input id="stc-c-era" class="stc-input" type="text" placeholder="新历" value="${escapeHtml(calDesc.era || '')}" maxlength="20">
           </div>
           <div>
-            <label class="stc-label" for="stc-c-year">初始年份</label>
+            <label class="stc-label" for="stc-c-year">初始年</label>
             <input id="stc-c-year" class="stc-input" type="number" min="1" max="9999" inputmode="numeric" value="${calDesc.currentYear || 1}">
           </div>
         </div>
         <div class="stc-row">
           <div>
-            <label class="stc-label" for="stc-c-months">月数或季数</label>
+            <label class="stc-label" for="stc-c-months">月数</label>
             <input id="stc-c-months" class="stc-input" type="number" min="1" max="24" inputmode="numeric" value="${calDesc.months?.length || 4}">
           </div>
           <div>
@@ -3857,19 +4033,19 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         </div>
         <div class="stc-row">
           <div>
-            <label class="stc-label" for="stc-c-cycle">一周天数</label>
+            <label class="stc-label" for="stc-c-cycle">周天数</label>
             <input id="stc-c-cycle" class="stc-input" type="number" min="1" max="14" inputmode="numeric" value="${calDesc.weekdayCycle || 7}">
           </div>
           <div>
-            <label class="stc-label" for="stc-c-weekdays">星期名称（逗号分隔）</label>
+            <label class="stc-label" for="stc-c-weekdays">星期名（逗号）</label>
             <input id="stc-c-weekdays" class="stc-input" type="text" value="${escapeHtml((calDesc.weekdays || ['一', '二', '三', '四', '五', '六', '日']).join(','))}">
           </div>
         </div>
-        <label class="stc-label" for="stc-c-month-names">各月名称（逗号分隔，可选）</label>
-        <input id="stc-c-month-names" class="stc-input" type="text" placeholder="如：春之月,夏之月,秋之月,冬之月" value="${escapeHtml((calDesc.months || []).map(m => m.name).join(','))}">
+        <label class="stc-label" for="stc-c-month-names">月份名（逗号，可选）</label>
+        <input id="stc-c-month-names" class="stc-input" type="text" placeholder="春之月,夏之月,秋之月,冬之月" value="${escapeHtml((calDesc.months || []).map(m => m.name).join(','))}">
 
-        <label class="stc-label" for="stc-c-preset-name">同时存为预设名称（可选）</label>
-        <input id="stc-c-preset-name" class="stc-input" type="text" placeholder="留空则仅应用到当前角色" maxlength="30">
+        <label class="stc-label" for="stc-c-preset-name">存为预设（可选）</label>
+        <input id="stc-c-preset-name" class="stc-input" type="text" placeholder="留空仅当前生效" maxlength="30">
 
         <div class="stc-row-flex" style="margin-top:12px; justify-content:flex-end;">
           <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="create-custom-calendar">创建并应用</button>
@@ -3882,13 +4058,13 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         <div class="stc-submodal" data-stop-close>
           <div class="stc-submodal-head">
             <div class="stc-tabs">
-              <button type="button" class="stc-tab${tab === 'api' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="api">接口与注入</button>
+              <button type="button" class="stc-tab${tab === 'api' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="api">接口</button>
               <button type="button" class="stc-tab${tab === 'weather' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="weather">天气</button>
               <button type="button" class="stc-tab${tab === 'workday' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="workday">作息</button>
-              <button type="button" class="stc-tab${tab === 'presets' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="presets">历法预设</button>
-              <button type="button" class="stc-tab${tab === 'custom' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="custom">自定义历法</button>
+              <button type="button" class="stc-tab${tab === 'presets' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="presets">历法</button>
+              <button type="button" class="stc-tab${tab === 'custom' ? ' is-active' : ''}" data-action="switch-settings-tab" data-tab="custom">自建</button>
             </div>
-            <button type="button" class="stc-icon-btn" data-action="close-settings" aria-label="关闭">${uiIcon('close')}</button>
+            <button type="button" class="stc-icon-btn is-sm" data-action="close-settings" title="关闭">${uiIcon('close')}</button>
           </div>
           <div class="stc-submodal-body">${bodyHtml}</div>
         </div>
@@ -3900,88 +4076,110 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     if (!ui.aiOpen) return '';
     const tab = ui.aiTab || 'festivals';
     const activeChannel = aiService.resolveChannel();
+    const defaults = aiService.getDefaultPrompts();
+    const savedPrompts = store.getGlobal().aiConfig?.prompts || {};
 
-    const bodyHtml = tab === 'festivals' ? `
-      <div class="stc-hint" style="margin-bottom:8px;">
-        使用接口：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong>
-        <button type="button" class="stc-btn stc-btn-sm" style="margin-left:6px; padding:2px 7px;" data-action="jump-api-settings">切换接口</button>
-      </div>
-      <label class="stc-label" for="stc-ai-setting">世界观设定或构想要求（可选）</label>
-      <input id="stc-ai-setting" class="stc-input" type="text" placeholder="如：架空奇幻、赛博都市、古风修仙..." value="${escapeHtml(ui.aiSetting)}" maxlength="120">
-      <div class="stc-row" style="margin-top:6px;">
-        <div>
-          <label class="stc-label" for="stc-ai-count">生成数量</label>
-          <input id="stc-ai-count" class="stc-input" type="number" min="1" max="8" inputmode="numeric" value="${ui.aiCount}">
+    let bodyHtml = '';
+    if (tab === 'festivals') {
+      bodyHtml = `
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <span class="stc-hint">渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong></span>
+          <button type="button" class="stc-icon-btn is-sm" data-action="jump-api-settings" title="切换副 API">${uiIcon('tuning')}</button>
         </div>
-        <div style="display:flex; align-items:flex-end;">
-          <button type="button" class="stc-btn stc-btn-primary" style="width:100%;" data-action="run-ai-festivals" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '构想中...' : '开始构想节日'}</button>
+        <label class="stc-label" for="stc-ai-setting">世界观 / 要求</label>
+        <input id="stc-ai-setting" class="stc-input" type="text" placeholder="可选，如：古风修仙 / 赛博都市" value="${escapeHtml(ui.aiSetting)}" maxlength="120">
+        <div class="stc-row" style="margin-top:6px;">
+          <div>
+            <label class="stc-label" for="stc-ai-count">数量</label>
+            <input id="stc-ai-count" class="stc-input" type="number" min="1" max="8" inputmode="numeric" value="${ui.aiCount}">
+          </div>
+          <div style="display:flex; align-items:flex-end;">
+            <button type="button" class="stc-btn stc-btn-primary" style="width:100%;" data-action="run-ai-festivals" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '构想中...' : '构想'}</button>
+          </div>
         </div>
-      </div>
-      ${ui.aiFestivals.length ? `
-        <div style="margin-top:10px;">
-          ${ui.aiFestivals.map((item, idx) => `
-            <div class="stc-ai-item">
-              <input type="checkbox" class="stc-switch" data-ai-festival-idx="${idx}" ${item.selected ? 'checked' : ''}>
-              <div class="stc-ai-item-info">
-                <div class="stc-row-flex">
-                  <strong>${escapeHtml(item.name)}</strong>
-                  <span class="stc-tag">${item.type === 'festival' ? '节日' : '纪念日'}</span>
+        ${ui.aiFestivals.length ? `
+          <div style="margin-top:10px;">
+            ${ui.aiFestivals.map((item, idx) => `
+              <div class="stc-ai-item">
+                <input type="checkbox" class="stc-switch" data-ai-festival-idx="${idx}" ${item.selected ? 'checked' : ''}>
+                <div class="stc-ai-item-info">
+                  <div class="stc-row-flex">
+                    <strong>${escapeHtml(item.name)}</strong>
+                    <span class="stc-tag">${item.type === 'festival' ? '节日' : '纪念日'}</span>
+                  </div>
+                  <div class="stc-hint">${item.month}月${item.day}日 · ${item.days}天</div>
+                  ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ''}
                 </div>
-                <div class="stc-hint">${item.month}月${item.day}日 · ${item.days}天</div>
-                ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ''}
               </div>
-            </div>
-          `).join('')}
-          <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-festivals">将勾选项加入日历</button>
+            `).join('')}
+            <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-festivals">加入日历</button>
+          </div>
+        ` : ''}
+      `;
+    } else if (tab === 'schedules') {
+      bodyHtml = `
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <span class="stc-hint">渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong></span>
+          <button type="button" class="stc-icon-btn is-sm" data-action="jump-api-settings" title="切换副 API">${uiIcon('tuning')}</button>
         </div>
-      ` : ''}
-    ` : `
-      <div class="stc-hint" style="margin-bottom:8px;">
-        使用接口：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong>
-        <button type="button" class="stc-btn stc-btn-sm" style="margin-left:6px; padding:2px 7px;" data-action="jump-api-settings">切换接口</button>
-      </div>
-      <div class="stc-row">
-        <div>
-          <label class="stc-label" for="stc-ai-days">推演天数</label>
-          <input id="stc-ai-days" class="stc-input" type="number" min="1" max="14" inputmode="numeric" value="${ui.aiDays}">
+        <div class="stc-row">
+          <div>
+            <label class="stc-label" for="stc-ai-days">天数</label>
+            <input id="stc-ai-days" class="stc-input" type="number" min="1" max="14" inputmode="numeric" value="${ui.aiDays}">
+          </div>
+          <div>
+            <label class="stc-label" for="stc-ai-focus">偏好</label>
+            <select id="stc-ai-focus" class="stc-select">
+              ${['全部', '日常', '约会', '工作', '冒险'].map(f => `<option value="${f}" ${ui.aiFocus === f ? 'selected' : ''}>${f}</option>`).join('')}
+            </select>
+          </div>
         </div>
-        <div>
-          <label class="stc-label" for="stc-ai-focus">日程偏好</label>
-          <select id="stc-ai-focus" class="stc-select">
-            ${['全部', '日常', '约会', '工作', '冒险'].map(f => `<option value="${f}" ${ui.aiFocus === f ? 'selected' : ''}>${f}</option>`).join('')}
-          </select>
-        </div>
-      </div>
-      <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-schedules" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '开始推演日程'}</button>
-      ${ui.aiSchedules.length ? `
-        <div style="margin-top:10px;">
-          ${ui.aiSchedules.map((item, idx) => `
-            <div class="stc-ai-item">
-              <input type="checkbox" class="stc-switch" data-ai-schedule-idx="${idx}" ${item.selected ? 'checked' : ''}>
-              <div class="stc-ai-item-info">
-                <div class="stc-row-flex">
-                  <strong>${escapeHtml(item.title)}</strong>
-                  <span class="stc-tag">${escapeHtml(item.time || '待办')}</span>
+        <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-schedules" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '推演'}</button>
+        ${ui.aiSchedules.length ? `
+          <div style="margin-top:10px;">
+            ${ui.aiSchedules.map((item, idx) => `
+              <div class="stc-ai-item">
+                <input type="checkbox" class="stc-switch" data-ai-schedule-idx="${idx}" ${item.selected ? 'checked' : ''}>
+                <div class="stc-ai-item-info">
+                  <div class="stc-row-flex">
+                    <strong>${escapeHtml(item.title)}</strong>
+                    <span class="stc-tag">${escapeHtml(item.time || '待办')}</span>
+                  </div>
+                  <div class="stc-hint">${item.month}月${item.day}日${item.location ? ` · ${escapeHtml(item.location)}` : ''}</div>
+                  ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ''}
                 </div>
-                <div class="stc-hint">${item.month}月${item.day}日${item.location ? ` · ${escapeHtml(item.location)}` : ''}</div>
-                ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ''}
               </div>
-            </div>
-          `).join('')}
-          <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-schedules">将勾选日程加入日历</button>
+            `).join('')}
+            <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-schedules">加入日历</button>
+          </div>
+        ` : ''}
+      `;
+    } else {
+      bodyHtml = `
+        <div class="stc-hint" style="margin-bottom:6px;">留空将自动使用内置默认提示词（需保持 JSON 输出格式）。</div>
+        <label class="stc-label" for="stc-prompt-festival">节日构想提示词</label>
+        <textarea id="stc-prompt-festival" class="stc-textarea" rows="6">${escapeHtml(savedPrompts.festival || defaults.festival)}</textarea>
+
+        <label class="stc-label" for="stc-prompt-schedule">日程推演提示词</label>
+        <textarea id="stc-prompt-schedule" class="stc-textarea" rows="6">${escapeHtml(savedPrompts.schedule || defaults.schedule)}</textarea>
+
+        <div class="stc-row-flex" style="margin-top:12px;">
+          <button type="button" class="stc-btn stc-btn-sm" data-action="reset-ai-prompts">恢复默认</button>
+          <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-ai-prompts">保存</button>
         </div>
-      ` : ''}
-    `;
+      `;
+    }
 
     return `
       <div class="stc-submodal-backdrop" data-action="close-ai">
         <div class="stc-submodal" data-stop-close>
           <div class="stc-submodal-head">
             <div class="stc-tabs">
-              <button type="button" class="stc-tab${tab === 'festivals' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="festivals">AI 构想节日</button>
-              <button type="button" class="stc-tab${tab === 'schedules' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="schedules">AI 推演日程</button>
+              <button type="button" class="stc-tab${tab === 'festivals' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="festivals">节日</button>
+              <button type="button" class="stc-tab${tab === 'schedules' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="schedules">日程</button>
+              <button type="button" class="stc-tab${tab === 'prompts' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="prompts">提示词</button>
             </div>
-            <button type="button" class="stc-icon-btn" data-action="close-ai" aria-label="关闭">${uiIcon('close')}</button>
+            <button type="button" class="stc-icon-btn is-sm" data-action="close-ai" title="关闭">${uiIcon('close')}</button>
           </div>
           <div class="stc-submodal-body">${bodyHtml}</div>
         </div>
@@ -3999,9 +4197,12 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           <div class="stc-submodal-head">
             <div style="display:flex; align-items:center; gap:7px; font-weight:600; font-size:14px;">
               ${weatherSvgIcon(weatherInfo.type)}
-              <span>环境气象详情</span>
+              <span>天气</span>
             </div>
-            <button type="button" class="stc-icon-btn" data-action="close-weather-modal" aria-label="关闭">${uiIcon('close')}</button>
+            <div style="display:flex; gap:4px;">
+              <button type="button" class="stc-icon-btn is-sm" data-action="jump-weather-settings" title="天气设置">${uiIcon('tuning')}</button>
+              <button type="button" class="stc-icon-btn is-sm" data-action="close-weather-modal" title="关闭">${uiIcon('close')}</button>
+            </div>
           </div>
           <div class="stc-submodal-body">
             <div class="stc-card" style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
@@ -4010,38 +4211,33 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
                   ${escapeHtml(title)}${isAncient ? '' : ` ${weatherInfo.temp}°C`}
                 </div>
                 <div class="stc-hint" style="margin-top:3px;">
-                  ${isAncient ? '古代物候历法' : '现代纪元历法'}${weatherInfo.solarTerm?.term ? ` · ${escapeHtml(weatherInfo.solarTerm.term)}` : ''}
+                  ${isAncient ? '古代物候' : '现代历法'}${weatherInfo.solarTerm?.term ? ` · ${escapeHtml(weatherInfo.solarTerm.term)}` : ''}
                 </div>
               </div>
-              ${weatherInfo.isManual ? `<span class="stc-tag" style="display:inline-flex; align-items:center; gap:4px;">${uiIcon('lock')} 剧情锁定</span>` : ''}
+              ${weatherInfo.isManual ? `<span class="stc-tag" style="display:inline-flex; align-items:center; gap:4px;">${uiIcon('lock')} 已锁</span>` : ''}
             </div>
 
             <div class="stc-card" style="display:flex; flex-direction:column; gap:7px; font-size:12.5px;">
               <div class="stc-row-flex">
-                <span class="stc-hint">当前识别地点</span>
+                <span class="stc-hint">地点</span>
                 <strong>${escapeHtml(weatherInfo.location || weatherConfig.defaultCity || '未识别')}</strong>
               </div>
               <div class="stc-row-flex">
-                <span class="stc-hint">地点解析来源</span>
+                <span class="stc-hint">来源</span>
                 <span class="stc-tag">${escapeHtml(weatherInfo.locationSourceLabel || (weatherConfig.defaultCity ? '默认城市' : '未定位'))}</span>
               </div>
               <div class="stc-row-flex">
-                <span class="stc-hint">推演机制</span>
-                <span>${weatherInfo.isManual ? '剧情手动锁定' : '四季气象算法推演'}</span>
+                <span class="stc-hint">机制</span>
+                <span>${weatherInfo.isManual ? '剧情锁定' : '四季推演'}</span>
               </div>
             </div>
 
             ${weatherInfo.prompt ? `
               <div class="stc-card">
-                <div class="stc-hint" style="margin-bottom:4px;">注入剧情的环境提示词</div>
+                <div class="stc-hint" style="margin-bottom:4px;">注入提示词</div>
                 <div style="font-size:12.5px; line-height:1.5;">${escapeHtml(weatherInfo.prompt)}</div>
               </div>
             ` : ''}
-
-            <div class="stc-row-flex" style="justify-content:flex-end;">
-              <button type="button" class="stc-btn stc-btn-sm" data-action="jump-weather-settings">天气设置</button>
-              <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="close-weather-modal">关闭</button>
-            </div>
           </div>
         </div>
       </div>
@@ -4052,10 +4248,10 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     if (!ui.confirmModal) return '';
     return `
       <div class="stc-submodal-backdrop" data-action="cancel-confirm">
-        <div class="stc-submodal" style="max-width:340px;" data-stop-close>
+        <div class="stc-submodal" style="max-width:320px;" data-stop-close>
           <div class="stc-submodal-head">
-            <strong style="font-size:14px;">${escapeHtml(ui.confirmModal.title || '确认操作')}</strong>
-            <button type="button" class="stc-icon-btn" data-action="cancel-confirm">${uiIcon('close')}</button>
+            <strong style="font-size:14px;">${escapeHtml(ui.confirmModal.title || '确认')}</strong>
+            <button type="button" class="stc-icon-btn is-sm" data-action="cancel-confirm" title="关闭">${uiIcon('close')}</button>
           </div>
           <div class="stc-submodal-body">
             <div style="font-size:13px; line-height:1.5; margin-bottom:14px;">${escapeHtml(ui.confirmModal.message || '')}</div>
@@ -4083,10 +4279,10 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     let weatherPillHtml = '';
     if (weatherConfig.enabled && weatherInfo) {
       const isAncient = weatherInfo.worldEra === 'ancient';
-      const wText = (isAncient ? (ANCIENT_WEATHER_TEXT[weatherInfo.type] || weatherInfo.cn) : weatherInfo.cn) || '晴朗';
-      const tempText = isAncient ? '' : ` ${weatherInfo.temp}°C`;
+      const wText = (isAncient ? (ANCIENT_WEATHER_TEXT[weatherInfo.type] || weatherInfo.cn) : weatherInfo.cn) || '晴';
+      const tempText = isAncient ? '' : ` ${weatherInfo.temp}°`;
       weatherPillHtml = `
-        <button type="button" class="stc-weather-pill" data-action="open-weather-modal" title="${escapeHtml(weatherInfo.prompt || '')}">
+        <button type="button" class="stc-weather-pill" data-action="open-weather-modal" title="${escapeHtml(weatherInfo.prompt || '天气详情')}">
           ${weatherSvgIcon(weatherInfo.type)}
           <span>${escapeHtml(wText)}${tempText}</span>
           ${weatherInfo.isManual ? uiIcon('lock') : ''}
@@ -4097,8 +4293,8 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     const formHtml = ui.formOpen ? `
       <form class="stc-card" data-calendar-form>
         <div class="stc-row-flex" style="margin-bottom:6px;">
-          <strong style="font-size:13.5px;">${ui.draft?.id ? '编辑事件' : '添加事件'}</strong>
-          <button type="button" class="stc-icon-btn" style="width:26px; height:26px;" data-action="close-form">${uiIcon('close')}</button>
+          <strong style="font-size:13.5px;">${ui.draft?.id ? '编辑' : '新增'}</strong>
+          <button type="button" class="stc-icon-btn is-sm" data-action="close-form" title="关闭">${uiIcon('close')}</button>
         </div>
         <label class="stc-label" for="stc-f-name">名称</label>
         <input id="stc-f-name" class="stc-input" name="name" type="text" placeholder="纪念日 / 节庆 / 约定" value="${escapeHtml(ui.draft?.name || '')}" required maxlength="40">
@@ -4106,15 +4302,15 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         <select id="stc-f-type" class="stc-select" name="type">
           <option value="festival" ${ui.draft?.type === 'festival' ? 'selected' : ''}>节日</option>
           <option value="anniversary" ${!ui.draft?.type || ui.draft?.type === 'anniversary' ? 'selected' : ''}>纪念日</option>
-          <option value="todo" ${ui.draft?.type === 'todo' ? 'selected' : ''}>待办事项</option>
+          <option value="todo" ${ui.draft?.type === 'todo' ? 'selected' : ''}>待办</option>
         </select>
         <div class="stc-row">
           <div>
-            <label class="stc-label" for="stc-f-month">月份</label>
+            <label class="stc-label" for="stc-f-month">月</label>
             <input id="stc-f-month" class="stc-input" name="month" type="number" min="1" max="${calendar.totalMonths || 12}" inputmode="numeric" value="${ui.draft?.month || calendar.month || 1}" required>
           </div>
           <div>
-            <label class="stc-label" for="stc-f-day">日期</label>
+            <label class="stc-label" for="stc-f-day">日</label>
             <input id="stc-f-day" class="stc-input" name="day" type="number" min="1" max="${calendar.daysInMonth || 31}" inputmode="numeric" value="${ui.draft?.day || selected?.day || 1}" required>
           </div>
           <div>
@@ -4123,7 +4319,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           </div>
         </div>
         <label class="stc-label" for="stc-f-note">说明</label>
-        <input id="stc-f-note" class="stc-input" name="note" type="text" placeholder="事件说明（可选）" value="${escapeHtml(ui.draft?.note || '')}" maxlength="140">
+        <input id="stc-f-note" class="stc-input" name="note" type="text" placeholder="可选" value="${escapeHtml(ui.draft?.note || '')}" maxlength="140">
         <div class="stc-row-flex" style="margin-top:10px; justify-content:flex-end;">
           <button type="button" class="stc-btn stc-btn-sm" data-action="close-form">取消</button>
           <button type="submit" class="stc-btn stc-btn-primary stc-btn-sm">保存</button>
@@ -4131,7 +4327,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       </form>
     ` : '';
 
-    const typeLabel = item => item.type === 'festival' ? '节日' : (item.type === 'todo' ? (item.done ? '待办 · 已完成' : '待办') : '纪念日');
+    const typeLabel = item => item.type === 'festival' ? '节日' : (item.type === 'todo' ? (item.done ? '已完成' : '待办') : '纪念日');
 
     const eventsHtml = events.length ? events.map(item => `
       <article class="stc-event ${item.type}${item.done ? ' is-done' : ''}">
@@ -4141,40 +4337,41 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
             <h3>${escapeHtml(item.name)}</h3>
             <div class="stc-event-meta">
               <span class="stc-tag">${typeLabel(item)}</span>
-              ${item.type === 'todo' ? `<button type="button" class="stc-btn stc-btn-sm" style="padding:2px 7px; font-size:11px;" data-action="toggle-todo" data-id="${escapeHtml(item.id)}">${item.done ? '重开' : '完成'}</button>` : ''}
-              <button type="button" class="stc-icon-btn" style="width:26px; height:26px;" data-action="edit-event" data-id="${escapeHtml(item.id)}" aria-label="编辑">${uiIcon('edit')}</button>
-              ${!item.isBuiltin ? `<button type="button" class="stc-icon-btn" style="width:26px; height:26px; color:var(--stc-danger);" data-action="delete-event" data-id="${escapeHtml(item.id)}" aria-label="删除">${uiIcon('close')}</button>` : ''}
+              ${item.type === 'todo' ? `<button type="button" class="stc-icon-btn is-sm" data-action="toggle-todo" data-id="${escapeHtml(item.id)}" title="${item.done ? '标为未完成' : '标为已完成'}">${item.done ? uiIcon('undo') : uiIcon('check')}</button>` : ''}
+              <button type="button" class="stc-icon-btn is-sm" data-action="edit-event" data-id="${escapeHtml(item.id)}" title="编辑">${uiIcon('edit')}</button>
+              ${!item.isBuiltin ? `<button type="button" class="stc-icon-btn is-sm is-danger" data-action="delete-event" data-id="${escapeHtml(item.id)}" title="删除">${uiIcon('trash')}</button>` : ''}
             </div>
           </div>
-          <span class="stc-event-date">${escapeHtml(item.date)}${item.days > 1 ? ` · 共 ${item.days} 天` : ''}</span>
+          <span class="stc-event-date">${escapeHtml(item.date)}${item.days > 1 ? ` · ${item.days}天` : ''}</span>
           ${item.note ? `<p class="stc-event-note">${escapeHtml(item.note)}</p>` : ''}
         </div>
       </article>
-    `).join('') : '<div class="stc-empty">当前时段暂无日历事项，可点击右上角添加或用 AI 构想</div>';
+    `).join('') : '<div class="stc-empty">暂无事项</div>';
 
     root.innerHTML = `
       <div class="stc-shell" data-stop-close>
         <header class="stc-header">
           <div class="stc-title-wrap">
             ${uiIcon('calendar')}
-            <h1 class="stc-title">剧情日历</h1>
+            <h1 class="stc-title">日历</h1>
           </div>
           <div class="stc-header-actions">
-            <button type="button" class="stc-btn stc-btn-sm" data-action="today">回到本月</button>
-            <button type="button" class="stc-icon-btn" data-action="open-ai" title="AI 构想节日与推演日程">${uiIcon('sparkles')}</button>
-            <button type="button" class="stc-icon-btn" data-action="open-settings" title="副 API、天气、作息与历法设置">${uiIcon('tuning')}</button>
+            <button type="button" class="stc-icon-btn" data-action="today" title="回到本月">${uiIcon('today')}</button>
+            <button type="button" class="stc-icon-btn${ui.reloading ? ' is-spinning' : ''}" data-action="refresh-reload" title="刷新并检查热更新">${uiIcon('refresh')}</button>
+            <button type="button" class="stc-icon-btn" data-action="open-ai" title="AI 构想与推演">${uiIcon('sparkles')}</button>
+            <button type="button" class="stc-icon-btn" data-action="open-settings" title="设置">${uiIcon('tuning')}</button>
             <button type="button" class="stc-icon-btn" data-action="close-panel" title="关闭">${uiIcon('close')}</button>
           </div>
         </header>
 
         <div class="stc-body">
           <div class="stc-month-bar">
-            <button type="button" class="stc-icon-btn" data-action="prev-month" aria-label="上个月">${uiIcon('prev')}</button>
+            <button type="button" class="stc-icon-btn" data-action="prev-month" title="上月">${uiIcon('prev')}</button>
             <div class="stc-month-center">
               <small>${escapeHtml(monthTitle)}</small>
               <h2>${escapeHtml(calendar.monthName)}</h2>
             </div>
-            <button type="button" class="stc-icon-btn" data-action="next-month" aria-label="下个月">${uiIcon('next')}</button>
+            <button type="button" class="stc-icon-btn" data-action="next-month" title="下月">${uiIcon('next')}</button>
           </div>
 
           <div class="stc-grid" style="--stc-cols:${calendar.columns};">
@@ -4193,12 +4390,12 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
 
           <div class="stc-detail-head">
             <div class="stc-detail-left">
-              <span class="stc-detail-date">${escapeHtml(selected?.label || '本月全部')}</span>
+              <span class="stc-detail-date">${escapeHtml(selected?.label || '本月')}</span>
               ${weatherPillHtml}
             </div>
             <div style="display:flex; gap:6px;">
-              ${selected ? '<button type="button" class="stc-btn stc-btn-sm" data-action="view-month">看全月</button>' : ''}
-              <button type="button" class="stc-btn stc-btn-sm" data-action="open-form">${uiIcon('plus')} 添加</button>
+              ${selected ? `<button type="button" class="stc-icon-btn is-sm" data-action="view-month" title="看全月">${uiIcon('month')}</button>` : ''}
+              <button type="button" class="stc-icon-btn is-sm" data-action="open-form" title="添加事件">${uiIcon('plus')}</button>
             </div>
           </div>
 
@@ -4244,25 +4441,22 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
   }
 
   function readApiFormFromDom() {
-    return {
-      channelKey: root.querySelector('#stc-ai-channel')?.value || '__auto__',
-      customApi: {
+    const channelKey = root.querySelector('#stc-ai-channel')?.value || ui.selectedChannelKey || '__auto__';
+    const patch = { channelKey };
+    if (channelKey === '__custom__' && root.querySelector('#stc-api-url')) {
+      patch.customApi = {
         url: root.querySelector('#stc-api-url')?.value?.trim() || '',
         key: root.querySelector('#stc-api-key')?.value?.trim() || '',
         model: root.querySelector('#stc-api-model')?.value?.trim() || '',
         temperature: Number(root.querySelector('#stc-api-temp')?.value ?? 0.8),
         maxTokens: Number(root.querySelector('#stc-api-tokens')?.value ?? 2048),
-      },
-    };
+      };
+    }
+    return patch;
   }
 
-  // 点击事件委托
   root.addEventListener('click', async e => {
-    // 点外层黑幕关闭主弹窗
-    if (e.target === root) {
-      close();
-      return;
-    }
+    if (e.target === root) { close(); return; }
 
     const dayBtn = e.target.closest('[data-day]');
     if (dayBtn && dayBtn.classList.contains('stc-day')) {
@@ -4273,7 +4467,6 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
 
     const actionEl = e.target.closest('[data-action]');
     if (!actionEl) return;
-    // 子弹窗遮罩点击关闭：避免穿透内部对话框
     if (actionEl.classList.contains('stc-submodal-backdrop') && e.target !== actionEl) return;
 
     const action = actionEl.dataset.action;
@@ -4285,27 +4478,35 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       if (action === 'today') { ui.monthOffset = 0; ui.selectedDay = null; render(); return; }
       if (action === 'view-month') { ui.selectedDay = null; render(); return; }
 
+      if (action === 'refresh-reload') {
+        ui.reloading = true;
+        render();
+        await store.syncCharacter();
+        injector.syncPrompts();
+        const res = await checkAndHotReload({ wasOpen: true, silentNoUpdate: false });
+        if (!res.updated) {
+          ui.reloading = false;
+          render();
+        }
+        return;
+      }
+
       if (action === 'open-form') { ui.formOpen = true; ui.draft = null; render(); return; }
       if (action === 'close-form') { ui.formOpen = false; ui.draft = null; render(); return; }
       if (action === 'edit-event') {
-        const id = actionEl.dataset.id;
-        const found = calendarReader.items().find(it => it.id === id);
-        if (found) {
-          ui.draft = deepClone(found);
-          ui.formOpen = true;
-          render();
-        }
+        const found = calendarReader.items().find(it => it.id === actionEl.dataset.id);
+        if (found) { ui.draft = deepClone(found); ui.formOpen = true; render(); }
         return;
       }
       if (action === 'delete-event') {
         const id = actionEl.dataset.id;
         ui.confirmModal = {
-          title: '删除日历事件',
-          message: '确定要删除这条日历事件吗？此操作无法撤销。',
+          title: '删除事件',
+          message: '确定删除这条日历事件？',
           onConfirm: async () => {
             await store.deleteEvent(id);
             injector.syncPrompts();
-            notify('success', '已删除事件');
+            notify('success', '已删除');
           },
         };
         render();
@@ -4330,10 +4531,10 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       if (action === 'open-weather-modal') { ui.weatherModalOpen = true; render(); return; }
       if (action === 'close-weather-modal') { ui.weatherModalOpen = false; render(); return; }
       if (action === 'jump-weather-settings') { ui.weatherModalOpen = false; ui.settingsOpen = true; ui.settingsTab = 'weather'; render(); return; }
-      if (action === 'jump-api-settings') { ui.aiOpen = false; ui.settingsOpen = true; ui.settingsTab = 'api'; render(); return; }
+      if (action === 'jump-api-settings') { ui.aiOpen = false; ui.settingsOpen = true; ui.settingsTab = 'api'; ui.selectedChannelKey = null; render(); return; }
 
-      if (action === 'open-settings') { ui.settingsOpen = true; render(); return; }
-      if (action === 'close-settings') { ui.settingsOpen = false; render(); return; }
+      if (action === 'open-settings') { ui.settingsOpen = true; ui.selectedChannelKey = null; render(); return; }
+      if (action === 'close-settings') { ui.settingsOpen = false; ui.selectedChannelKey = null; render(); return; }
       if (action === 'switch-settings-tab') { ui.settingsTab = actionEl.dataset.tab || 'api'; render(); return; }
 
       if (action === 'open-ai') { ui.aiOpen = true; render(); return; }
@@ -4343,12 +4544,12 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       if (action === 'fetch-models') {
         const url = root.querySelector('#stc-api-url')?.value?.trim() || '';
         const key = root.querySelector('#stc-api-key')?.value?.trim() || '';
+        await store.updateAiConfig(readApiFormFromDom());
         ui.fetchingModels = true;
         render();
         try {
-          const models = await aiService.fetchModels(url, key);
-          ui.fetchedModels = models;
-          notify('success', `已拉取 ${models.length} 个模型`);
+          ui.fetchedModels = await aiService.fetchModels(url, key);
+          notify('success', `已拉取 ${ui.fetchedModels.length} 个模型`);
         } finally {
           ui.fetchingModels = false;
           render();
@@ -4356,8 +4557,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         return;
       }
       if (action === 'test-api') {
-        const apiPatch = readApiFormFromDom();
-        await store.updateAiConfig(apiPatch);
+        await store.updateAiConfig(readApiFormFromDom());
         ui.testingApi = true;
         render();
         try {
@@ -4371,6 +4571,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       }
       if (action === 'save-api-inject') {
         await store.updateAiConfig(readApiFormFromDom());
+        ui.selectedChannelKey = null;
         await store.updateInjectConfig({
           injectCalendar: Boolean(root.querySelector('#stc-inj-cal')?.checked),
           injectWorkday: Boolean(root.querySelector('#stc-inj-workday')?.checked),
@@ -4379,7 +4580,22 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           position: Number(root.querySelector('#stc-inj-pos')?.value ?? 1),
         });
         injector.syncPrompts();
-        notify('success', '接口与注入配置已保存');
+        notify('success', '已保存');
+        render();
+        return;
+      }
+
+      if (action === 'save-ai-prompts') {
+        const festival = root.querySelector('#stc-prompt-festival')?.value?.trim() || '';
+        const schedule = root.querySelector('#stc-prompt-schedule')?.value?.trim() || '';
+        await store.updateAiConfig({ prompts: { festival, schedule } });
+        notify('success', '提示词已保存');
+        render();
+        return;
+      }
+      if (action === 'reset-ai-prompts') {
+        await store.updateAiConfig({ prompts: { festival: '', schedule: '' } });
+        notify('success', '已恢复默认提示词');
         render();
         return;
       }
@@ -4400,7 +4616,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       if (action === 'reroll-weather') {
         await store.rerollWeather();
         injector.syncPrompts();
-        notify('success', '已重新生成天气');
+        notify('success', '已重新随机天气');
         render();
         return;
       }
@@ -4408,7 +4624,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         const dateKey = actionEl.dataset.date;
         const sel = root.querySelector('#stc-we-lock-type');
         const type = sel?.value || 'sunny';
-        const cn = (sel?.options?.[sel.selectedIndex]?.text || '晴朗').replace(/（极端）/, '');
+        const cn = sel?.options?.[sel.selectedIndex]?.text || '晴朗';
         const temp = Number(root.querySelector('#stc-we-lock-temp')?.value ?? 20);
         await store.lockWeather(dateKey, {
           type,
@@ -4417,14 +4633,14 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           extreme: type === 'heavy_rain' || type === 'heavy_snow' || type === 'thunderstorm',
         });
         injector.syncPrompts();
-        notify('success', `已锁定 ${dateKey} 天气`);
+        notify('success', `已锁定 ${dateKey}`);
         render();
         return;
       }
       if (action === 'unlock-weather') {
         await store.unlockWeather(actionEl.dataset.date);
         injector.syncPrompts();
-        notify('success', '已解除天气锁定');
+        notify('success', '已解锁');
         render();
         return;
       }
@@ -4481,7 +4697,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           timeSlots: readWorkdaySlotsFromDom(),
         });
         injector.syncPrompts();
-        notify('success', '作息配置已保存');
+        notify('success', '作息已保存');
         render();
         return;
       }
@@ -4491,25 +4707,25 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         const mode = root.querySelector('#stc-s-mode')?.value || 'merge';
         const res = await store.applyCountryPreset(code, mode);
         injector.syncPrompts();
-        notify('success', `已应用「${res.name}」（导入 ${res.count} 条节日）`);
+        notify('success', `已应用「${res.name}」（${res.count} 条）`);
         render();
         return;
       }
       if (action === 'save-as-preset') {
         const name = root.querySelector('#stc-s-save-name')?.value?.trim() || '';
         const p = await store.saveCurrentAsPreset(name);
-        notify('success', `已保存预设「${p.name}」`);
+        notify('success', `已保存「${p.name}」`);
         render();
         return;
       }
       if (action === 'delete-custom-preset') {
         const presetId = actionEl.dataset.presetId;
         ui.confirmModal = {
-          title: '删除自定义预设',
-          message: '确定删除该自定义历法预设吗？',
+          title: '删除预设',
+          message: '确定删除该自定义历法预设？',
           onConfirm: async () => {
             await store.deleteCustomPreset(presetId);
-            notify('success', '已删除自定义预设');
+            notify('success', '已删除');
           },
         };
         render();
@@ -4532,7 +4748,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         const weekdays = Array.from({ length: weekdayCycle }, (_, i) => rawWeekdays[i] || `${i + 1}`);
         await store.applyCustomCalendar({ title, era, currentYear, months, weekdayCycle, weekdays }, presetName);
         injector.syncPrompts();
-        notify('success', `已应用自定义历法「${title}」`);
+        notify('success', `已应用「${title}」`);
         ui.monthOffset = 0;
         ui.selectedDay = null;
         render();
@@ -4546,7 +4762,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         render();
         try {
           ui.aiFestivals = await aiService.conceiveFestivals({ setting: ui.aiSetting, count: ui.aiCount });
-          if (!ui.aiFestivals.length) notify('warning', 'AI 未返回有效节日 JSON，请重试');
+          if (!ui.aiFestivals.length) notify('warning', 'AI 未返回有效 JSON');
         } finally {
           ui.aiBusy = false;
           render();
@@ -4561,7 +4777,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         injector.syncPrompts();
         ui.aiFestivals = [];
         ui.aiOpen = false;
-        notify('success', `已将 ${picked.length} 个节日加入日历`);
+        notify('success', `已加入 ${picked.length} 项`);
         render();
         return;
       }
@@ -4572,7 +4788,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         render();
         try {
           ui.aiSchedules = await aiService.deduceSchedules({ days: ui.aiDays, focus: ui.aiFocus });
-          if (!ui.aiSchedules.length) notify('warning', 'AI 未返回有效日程 JSON，请重试');
+          if (!ui.aiSchedules.length) notify('warning', 'AI 未返回有效 JSON');
         } finally {
           ui.aiBusy = false;
           render();
@@ -4588,7 +4804,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         injector.syncPrompts();
         ui.aiSchedules = [];
         ui.aiOpen = false;
-        notify('success', `已将 ${picked.length} 条日程加入日历`);
+        notify('success', `已加入 ${picked.length} 项`);
         render();
         return;
       }
@@ -4597,7 +4813,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     }
   }, { signal: rootAbort.signal });
 
-  // 复选框变化（AI 结果勾选 + 渠道下拉切换）
+  // 下拉选择与勾选变化：切到「自定义 API」立即展开，切走立即折叠
   root.addEventListener('change', e => {
     const fIdx = e.target.getAttribute('data-ai-festival-idx');
     if (fIdx != null && ui.aiFestivals[Number(fIdx)]) {
@@ -4610,12 +4826,11 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       return;
     }
     if (e.target.id === 'stc-ai-channel') {
-      const box = root.querySelector('#stc-custom-api-box');
-      if (box) box.style.opacity = e.target.value === '__custom__' ? '1' : '0.75';
+      ui.selectedChannelKey = e.target.value;
+      render();
     }
   }, { signal: rootAbort.signal });
 
-  // 手动添加/编辑表单提交
   root.addEventListener('submit', async e => {
     const form = e.target.closest('[data-calendar-form]');
     if (!form) return;
@@ -4635,19 +4850,18 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       injector.syncPrompts();
       ui.formOpen = false;
       ui.draft = null;
-      notify('success', '日历事件已保存');
+      notify('success', '已保存');
       render();
     } catch (err) {
       notify('error', err?.message || String(err));
     }
   }, { signal: rootAbort.signal });
 
-  // Esc 关闭
   doc.addEventListener('keydown', e => {
     if (!ui.open || e.key !== 'Escape') return;
     if (ui.confirmModal) { ui.confirmModal = null; render(); return; }
     if (ui.weatherModalOpen) { ui.weatherModalOpen = false; render(); return; }
-    if (ui.settingsOpen) { ui.settingsOpen = false; render(); return; }
+    if (ui.settingsOpen) { ui.settingsOpen = false; ui.selectedChannelKey = null; render(); return; }
     if (ui.aiOpen) { ui.aiOpen = false; render(); return; }
     close();
   }, { signal: rootAbort.signal });
@@ -4735,6 +4949,11 @@ async function bootstrap() {
   onDispose(() => {
     if (host.STCalendar === publicApi) delete host.STCalendar;
   });
+
+  if (host.__ST_CALENDAR_REOPEN__) {
+    delete host.__ST_CALENDAR_REOPEN__;
+    panel.open();
+  }
 
   console.log(`[ST-Calendar] Loaded (build ${BUILD_HASH})`);
 }

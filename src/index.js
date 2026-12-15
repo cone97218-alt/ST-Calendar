@@ -32,6 +32,11 @@ async function bootstrap() {
     if (host.STCalendar === publicApi) delete host.STCalendar;
   });
 
+  if (host.__ST_CALENDAR_REOPEN__) {
+    delete host.__ST_CALENDAR_REOPEN__;
+    panel.open();
+  }
+
   console.log(`[ST-Calendar] Loaded (build ${BUILD_HASH})`);
 }
 

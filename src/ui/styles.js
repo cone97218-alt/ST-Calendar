@@ -1,4 +1,4 @@
-// SmartTheme 自适应样式：防透底、手机端 100dvh 锁死、屏蔽 ST 复选框伪元素
+// SmartTheme 自适应精进样式：极简无杂音、防透底、手机端 100dvh 锁死、屏蔽 ST 复选框伪元素
 
 function injectCalendarStyles() {
   if (doc.getElementById(STYLE_ID)) return;
@@ -6,12 +6,12 @@ function injectCalendarStyles() {
   style.id = STYLE_ID;
   style.textContent = `
 #${ROOT_ID} {
-  --stc-bg: rgb(from var(--SmartThemeChatTintColor, #1a1b20) r g b / 0.96);
-  --stc-surface: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 7%, transparent);
-  --stc-surface-2: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 12%, transparent);
-  --stc-border: color-mix(in srgb, var(--SmartThemeBorderColor, #6b7280) 38%, transparent);
+  --stc-bg: rgb(from var(--SmartThemeChatTintColor, #18191e) r g b / 0.96);
+  --stc-surface: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 6%, transparent);
+  --stc-surface-2: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 11%, transparent);
+  --stc-border: color-mix(in srgb, var(--SmartThemeBorderColor, #6b7280) 32%, transparent);
   --stc-text: var(--SmartThemeBodyColor, #e5e7eb);
-  --stc-muted: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 62%, transparent);
+  --stc-muted: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 56%, transparent);
   --stc-accent: var(--SmartThemeQuoteColor, #c89b6d);
   --stc-danger: #e05d5d;
   --stc-festival: #d97757;
@@ -26,8 +26,8 @@ function injectCalendarStyles() {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.56);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   padding: env(safe-area-inset-top, 12px) 12px env(safe-area-inset-bottom, 12px) 12px;
   box-sizing: border-box;
   font-family: var(--mainFontFamily, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
@@ -52,12 +52,12 @@ function injectCalendarStyles() {
 }
 
 .stc-shell {
-  width: min(560px, 100%);
-  max-height: min(86dvh, 780px);
+  width: min(520px, 100%);
+  max-height: min(86dvh, 760px);
   background: var(--stc-bg);
   border: 1px solid var(--stc-border);
-  border-radius: 16px;
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
+  border-radius: 18px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -99,7 +99,8 @@ function injectCalendarStyles() {
 .stc-title {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 650;
+  letter-spacing: 0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -116,19 +117,36 @@ function injectCalendarStyles() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
   border: 1px solid transparent;
   background: var(--stc-surface);
   color: var(--stc-text);
   cursor: pointer;
   padding: 0;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
 }
 .stc-icon-btn:hover {
   background: var(--stc-surface-2);
   border-color: var(--stc-border);
+}
+.stc-icon-btn:active {
+  transform: scale(0.95);
+}
+.stc-icon-btn.is-sm {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.stc-icon-btn.is-danger {
+  color: var(--stc-danger);
+}
+.stc-icon-btn.is-spinning svg {
+  animation: stc-spin 0.8s linear infinite;
+}
+@keyframes stc-spin {
+  to { transform: rotate(360deg); }
 }
 
 .stc-btn {
@@ -136,8 +154,8 @@ function injectCalendarStyles() {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 6px 12px;
-  border-radius: 8px;
+  padding: 7px 14px;
+  border-radius: 9px;
   border: 1px solid var(--stc-border);
   background: var(--stc-surface);
   color: var(--stc-text);
@@ -151,7 +169,7 @@ function injectCalendarStyles() {
   background: var(--stc-surface-2);
 }
 .stc-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 .stc-btn-primary {
@@ -165,18 +183,21 @@ function injectCalendarStyles() {
 }
 .stc-btn-danger {
   color: var(--stc-danger);
-  border-color: color-mix(in srgb, var(--stc-danger) 45%, transparent);
+  border-color: color-mix(in srgb, var(--stc-danger) 42%, transparent);
 }
 .stc-btn-sm {
-  padding: 4px 9px;
+  padding: 5px 10px;
   font-size: 12px;
 }
 
 .stc-body {
   flex: 1;
   overflow-y: auto;
-  padding: 14px 16px 20px;
-  scrollbar-width: thin;
+  padding: 14px 16px 22px;
+  scrollbar-width: none;
+}
+.stc-body::-webkit-scrollbar {
+  display: none;
 }
 
 .stc-month-bar {
@@ -194,7 +215,7 @@ function injectCalendarStyles() {
   color: var(--stc-muted);
 }
 .stc-month-center h2 {
-  margin: 2px 0 0;
+  margin: 1px 0 0;
   font-size: 18px;
   font-weight: 650;
 }
@@ -202,7 +223,7 @@ function injectCalendarStyles() {
 .stc-grid {
   display: grid;
   grid-template-columns: repeat(var(--stc-cols, 7), minmax(0, 1fr));
-  gap: 4px;
+  gap: 5px;
   margin-bottom: 14px;
 }
 .stc-weekday {
@@ -218,8 +239,8 @@ function injectCalendarStyles() {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-height: 42px;
-  border-radius: 9px;
+  min-height: 44px;
+  border-radius: 10px;
   border: 1px solid transparent;
   background: var(--stc-surface);
   color: var(--stc-text);
@@ -261,9 +282,8 @@ function injectCalendarStyles() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 8px;
-  padding: 8px 0 10px;
+  padding: 10px 0 8px;
   border-top: 1px solid var(--stc-border);
 }
 .stc-detail-left {
@@ -281,7 +301,7 @@ function injectCalendarStyles() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--stc-border);
   background: var(--stc-surface);
@@ -303,26 +323,26 @@ function injectCalendarStyles() {
   text-align: center;
   font-size: 12.5px;
   color: var(--stc-muted);
-  padding: 18px 8px;
+  padding: 20px 10px;
   background: var(--stc-surface);
-  border-radius: 10px;
+  border-radius: 12px;
 }
 .stc-event {
   display: flex;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--stc-surface);
   border: 1px solid var(--stc-border);
 }
 .stc-event.is-done {
-  opacity: 0.62;
+  opacity: 0.58;
 }
 .stc-event.is-done h3 {
   text-decoration: line-through;
 }
 .stc-event-bar {
-  width: 4px;
+  width: 3.5px;
   border-radius: 4px;
   flex-shrink: 0;
   background: var(--stc-accent);
@@ -343,7 +363,7 @@ function injectCalendarStyles() {
 }
 .stc-event-top h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   word-break: break-word;
 }
@@ -364,23 +384,21 @@ function injectCalendarStyles() {
   display: block;
   font-size: 11.5px;
   color: var(--stc-muted);
-  margin-top: 3px;
+  margin-top: 2px;
 }
 .stc-event-note {
   margin: 5px 0 0;
   font-size: 12.5px;
   line-height: 1.45;
-  color: var(--stc-text);
   opacity: 0.9;
 }
 
-/* 表单与子弹窗 */
 .stc-card {
   background: var(--stc-surface);
   border: 1px solid var(--stc-border);
   border-radius: 12px;
   padding: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 .stc-label {
   display: block;
@@ -392,8 +410,8 @@ function injectCalendarStyles() {
 .stc-select,
 .stc-textarea {
   width: 100%;
-  padding: 7px 9px;
-  border-radius: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
   border: 1px solid var(--stc-border);
   background: color-mix(in srgb, var(--stc-bg) 82%, #000 18%);
   color: var(--stc-text);
@@ -428,20 +446,20 @@ function injectCalendarStyles() {
 .stc-submodal-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.54);
+  background: rgba(0, 0, 0, 0.56);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 14px;
+  padding: 12px;
   z-index: 20;
 }
 .stc-submodal {
-  width: min(480px, 100%);
+  width: min(460px, 100%);
   max-height: 92%;
   background: var(--stc-bg);
   border: 1px solid var(--stc-border);
-  border-radius: 14px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
+  border-radius: 16px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -450,29 +468,39 @@ function injectCalendarStyles() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--stc-border);
 }
 .stc-submodal-body {
-  padding: 12px;
+  padding: 12px 14px 16px;
   overflow-y: auto;
   flex: 1;
+  scrollbar-width: none;
 }
+.stc-submodal-body::-webkit-scrollbar {
+  display: none;
+}
+
 .stc-tabs {
   display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.stc-tabs::-webkit-scrollbar {
+  display: none;
 }
 .stc-tab {
-  padding: 5px 9px;
-  border-radius: 7px;
+  padding: 6px 10px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--stc-muted);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
 }
 .stc-tab.is-active {
   background: var(--stc-surface-2);
@@ -487,8 +515,8 @@ function injectCalendarStyles() {
 .stc-day-pill {
   flex: 1;
   min-width: 0;
-  padding: 6px 0;
-  border-radius: 7px;
+  padding: 7px 0;
+  border-radius: 8px;
   border: 1px solid var(--stc-border);
   background: var(--stc-surface);
   color: var(--stc-text);
@@ -507,7 +535,7 @@ function injectCalendarStyles() {
   align-items: flex-start;
   gap: 9px;
   padding: 9px 10px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--stc-surface);
   border: 1px solid var(--stc-border);
   margin-top: 8px;

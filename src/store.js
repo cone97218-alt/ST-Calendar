@@ -51,7 +51,7 @@ function defaultGlobalState() {
   return {
     customPresets: [],
     aiConfig: {
-      // '__auto__' 自动优先柏宝书/柏宝绘渠道，否则自定义；'__custom__' 独立副 API；'__main__' 跟随主接口；或具体渠道 key
+      // '__auto__' 自动优先柏宝书/柏宝绘渠道；'__custom__' 独立副 API；'__main__' 跟随主接口；或具体渠道 key
       channelKey: '__auto__',
       customApi: {
         url: '',
@@ -60,6 +60,10 @@ function defaultGlobalState() {
         temperature: 0.8,
         maxTokens: 2048,
         stream: false,
+      },
+      prompts: {
+        festival: '',
+        schedule: '',
       },
     },
     injectConfig: {
@@ -112,6 +116,10 @@ function createCalendarStore() {
           customApi: {
             ...def.aiConfig.customApi,
             ...(saved.aiConfig?.customApi || {}),
+          },
+          prompts: {
+            ...def.aiConfig.prompts,
+            ...(saved.aiConfig?.prompts || {}),
           },
         },
         injectConfig: {
@@ -185,6 +193,10 @@ function createCalendarStore() {
         customApi: {
           ...globalState.aiConfig.customApi,
           ...(patch.customApi || {}),
+        },
+        prompts: {
+          ...globalState.aiConfig.prompts,
+          ...(patch.prompts || {}),
         },
       };
       await saveGlobal();

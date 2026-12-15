@@ -305,6 +305,10 @@ function createCalendarAiService({ store }) {
   return {
     discoverChannels: discoverBaibaiChannels,
     resolveChannel,
+    getDefaultPrompts: () => ({
+      festival: PROMPT_FESTIVAL_CONCEIVE,
+      schedule: PROMPT_SCHEDULE_DEDUCE,
+    }),
     async fetchModels(url, apiKey) {
       const ctx = getStContext();
       if (!ctx) throw new Error('SillyTavern 上下文不可用');
@@ -362,8 +366,9 @@ function createCalendarAiService({ store }) {
         `请构想 ${Math.max(1, Math.min(8, Number(count) || 3))} 个契合世界观的节日或纪念日，只返回 JSON。`,
       ].filter(Boolean).join('\n\n');
 
+      const customSys = String(store.getGlobal().aiConfig?.prompts?.festival || '').trim();
       const reply = await requestCompletion([
-        { role: 'system', content: PROMPT_FESTIVAL_CONCEIVE },
+        { role: 'system', content: customSys || PROMPT_FESTIVAL_CONCEIVE },
         { role: 'user', content: userParts },
       ]);
       const parsed = parseAiJsonObject(reply);
@@ -397,8 +402,9 @@ function createCalendarAiService({ store }) {
         `【推演要求】推演接下来 ${Math.max(1, Math.min(14, Number(days) || 3))} 天的日程，重点偏好：${focus || '全部'}。只返回 JSON。`,
       ].filter(Boolean).join('\n\n');
 
+      const customSys = String(store.getGlobal().aiConfig?.prompts?.schedule || '').trim();
       const reply = await requestCompletion([
-        { role: 'system', content: PROMPT_SCHEDULE_DEDUCE },
+        { role: 'system', content: customSys || PROMPT_SCHEDULE_DEDUCE },
         { role: 'user', content: userParts },
       ]);
       const parsed = parseAiJsonObject(reply);

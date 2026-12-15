@@ -5,6 +5,7 @@
   "description": "SillyTavern 独立日历与环境天气酒馆助手脚本（抽离自 ST-TwoMoreThings）",
   "type": "module",
   "scripts": {
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs"
   }
 }

@@ -19,6 +19,7 @@ const MODULE_ORDER = [
   'src/store.js',
   'src/ai.js',
   'src/inject.js',
+  'src/hot-reload.js',
   'src/ui/icons.js',
   'src/ui/styles.js',
   'src/ui/panel.js',
