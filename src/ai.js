@@ -599,11 +599,23 @@ function createCalendarAiService({ store }) {
 
       return { events, weathers };
     },
-    async deduceCalendar({ requirement = '' } = {}) {
+    async deduceCalendar({ requirement = '', mode = 'replace' } = {}) {
+      const isAppend = mode === 'append';
+      const calState = store.getCurrentCalendar();
+      const curDesc = calState.descriptor || defaultGregorianCalendar();
+      const existingSchema = (curDesc.months || []).map((m, i) => `${i + 1}.${m.name}(${m.days}天)`).join('、');
+
       const storyCtx = await gatherStoryContext();
       const userParts = [
         storyCtx.assembledContext,
-        requirement ? `【用户历法/阶段要求】${requirement}` : '【用户历法/阶段要求】请根据上述世界观与玩法设计一套贴合的自定义历法或阶段历（每个阶段/月份天数可不同）。',
+        isAppend
+          ? `【当前已有历法与阶段（请勿重复或修改）】${curDesc.title || '自定义历法'}：${existingSchema || '无'}\n【任务】请仅推演紧接在已有阶段之后的 1~3 个新阶段（JSON 中的 months 数组只包含本次新增的阶段，不要重复输出已有阶段）。`
+          : '',
+        requirement
+          ? `【用户历法/阶段要求】${requirement}`
+          : (isAppend
+              ? '【用户历法/阶段要求】根据最新剧情与世界书，推演接下来要进入的新阶段名称与天数。'
+              : '【用户历法/阶段要求】请根据上述世界观与玩法设计一套贴合的自定义历法或阶段历（每个阶段/月份天数可不同）。'),
         '请只返回合法的历法结构 JSON。',
       ].filter(Boolean).join('\n\n');
 
@@ -627,9 +639,10 @@ function createCalendarAiService({ store }) {
       const defaultWk = ['一', '二', '三', '四', '五', '六', '日'];
       const weekdays = Array.from({ length: weekdayCycle }, (_, i) => rawWk[i] || defaultWk[i] || `${i + 1}`);
       return {
-        title: String(parsed.title || '自定义历法').trim(),
-        era: String(parsed.era || '').trim(),
-        currentYear: Math.max(1, Number(parsed.currentYear) || 1),
+        mode: isAppend ? 'append' : 'replace',
+        title: String(parsed.title || curDesc.title || '自定义历法').trim(),
+        era: String(parsed.era || curDesc.era || '').trim(),
+        currentYear: Math.max(1, Number(parsed.currentYear) || curDesc.currentYear || 1),
         weekdayCycle,
         weekdays,
         months,

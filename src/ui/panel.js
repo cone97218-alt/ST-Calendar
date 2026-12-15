@@ -34,6 +34,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     aiWorkdayNote: '',
     aiWeatherMood: '',
     aiCalendarReq: '',
+    aiCalendarMode: null, // 'append' | 'replace' | null (auto)
     aiFestivals: [],
     aiSchedules: [],
     aiPlanWeathers: [],
@@ -607,27 +608,36 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       `;
     } else if (tab === 'calendar') {
       const cr = ui.aiCalendarResult;
+      const curDesc = store.getCurrentCalendar().descriptor || {};
+      const isCurrentlyCustom = curDesc.kind === 'custom';
+      const calMode = ui.aiCalendarMode || (isCurrentlyCustom ? 'append' : 'replace');
+      const curMonthsCount = Array.isArray(curDesc.months) ? curDesc.months.length : 0;
       bodyHtml = `
         <div class="stc-row-flex" style="margin-bottom:8px;">
           <span class="stc-hint">渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong></span>
           <button type="button" class="stc-icon-btn is-sm" data-action="jump-api-settings" title="切换副 API">${uiIcon('tuning')}</button>
         </div>
-        <label class="stc-label" for="stc-ai-cal-req">历法 / 阶段要求（可选，支持非均匀天数的阶段历）</label>
-        <textarea id="stc-ai-cal-req" class="stc-textarea" rows="3" placeholder="例：末日求生阶段历，新手期7天，后面第一天灾60天、休整期14天...">${escapeHtml(ui.aiCalendarReq)}</textarea>
-        <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-calendar" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '推演自定义历法'}</button>
+        <label class="stc-label" for="stc-ai-cal-mode">推演模式</label>
+        <select id="stc-ai-cal-mode" class="stc-select">
+          <option value="append" ${calMode === 'append' ? 'selected' : ''}>在当前历法后追加新阶段（保留已有 ${curMonthsCount} 个阶段）</option>
+          <option value="replace" ${calMode === 'replace' ? 'selected' : ''}>全新生成整套历法（替换当前历法结构）</option>
+        </select>
+        <label class="stc-label" for="stc-ai-cal-req">历法 / 新阶段要求（可选）</label>
+        <textarea id="stc-ai-cal-req" class="stc-textarea" rows="3" placeholder="${calMode === 'append' ? '例：根据最新剧情揭晓的天灾，在当前阶段后面续接新阶段与天数' : '例：末日求生阶段历，先建新手期7天（后续阶段等剧情揭晓再追加）'}">${escapeHtml(ui.aiCalendarReq)}</textarea>
+        <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-calendar" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : (calMode === 'append' ? '推演并追加新阶段' : '推演自定义历法')}</button>
         ${cr ? `
           <div class="stc-card" style="margin-top:10px; font-size:12.5px;">
-            <div style="font-weight:600; margin-bottom:4px;">${escapeHtml(cr.title)}${cr.era ? ` · ${escapeHtml(cr.era)}` : ''}</div>
+            <div style="font-weight:600; margin-bottom:4px;">${cr.mode === 'append' ? '即将追加的新阶段' : `${escapeHtml(cr.title)}${cr.era ? ` · ${escapeHtml(cr.era)}` : ''}`}</div>
             ${cr.note ? `<div class="stc-hint" style="margin-bottom:8px;">${escapeHtml(cr.note)}</div>` : ''}
             <div style="display:flex; flex-direction:column; gap:4px;">
               ${cr.months.map((m, i) => `
                 <div class="stc-row-flex" style="padding:4px 8px; border-radius:7px; background:var(--stc-surface-2);">
-                  <span>${i + 1}. <strong>${escapeHtml(m.name)}</strong></span>
+                  <span>${cr.mode === 'append' ? `+${i + 1}` : i + 1}. <strong>${escapeHtml(m.name)}</strong></span>
                   <span class="stc-tag">${m.days} 天</span>
                 </div>
               `).join('')}
             </div>
-            <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-calendar">应用为当前历法</button>
+            <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-calendar">${cr.mode === 'append' ? '追加到当前历法末尾' : '应用为当前历法'}</button>
           </div>
         ` : ''}
       `;
@@ -1499,10 +1509,11 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       }
       if (action === 'run-ai-calendar') {
         ui.aiCalendarReq = root.querySelector('#stc-ai-cal-req')?.value?.trim() || '';
+        ui.aiCalendarMode = root.querySelector('#stc-ai-cal-mode')?.value || 'replace';
         ui.aiBusy = true;
         render();
         try {
-          ui.aiCalendarResult = await aiService.deduceCalendar({ requirement: ui.aiCalendarReq });
+          ui.aiCalendarResult = await aiService.deduceCalendar({ requirement: ui.aiCalendarReq, mode: ui.aiCalendarMode });
           if (!ui.aiCalendarResult) notify('warning', 'AI 未返回有效历法 JSON');
         } finally {
           ui.aiBusy = false;
@@ -1513,6 +1524,15 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       if (action === 'apply-ai-calendar') {
         if (!ui.aiCalendarResult) return;
         const cr = ui.aiCalendarResult;
+        if (cr.mode === 'append') {
+          const added = await store.appendCustomCalendarMonths(cr.months);
+          injector.syncPrompts();
+          ui.aiCalendarResult = null;
+          ui.aiOpen = false;
+          notify('success', `已在当前历法末尾追加 ${added} 个新阶段`);
+          render();
+          return;
+        }
         await store.applyCustomCalendar({
           title: cr.title,
           era: cr.era,
@@ -1563,6 +1583,11 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     }
     if (id === 'stc-prompt-select') {
       ui.aiPromptKey = e.target.value || 'festival';
+      render();
+      return;
+    }
+    if (id === 'stc-ai-cal-mode') {
+      ui.aiCalendarMode = e.target.value || 'replace';
       render();
       return;
     }

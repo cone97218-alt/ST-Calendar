@@ -358,6 +358,27 @@ const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
         await saveCurrentChar();
       }
     },
+    async appendCustomCalendarMonths(newMonths = []) {
+      const valid = (Array.isArray(newMonths) ? newMonths : [])
+        .map((m, i) => ({
+          name: String(m?.name || `新阶段${i + 1}`).trim(),
+          days: Math.min(366, Math.max(1, Number(m?.days) || 30)),
+        }))
+        .filter(m => m.name);
+      if (!valid.length) return 0;
+      const curDesc = currentCal.descriptor || defaultGregorianCalendar();
+      const existingMonths = Array.isArray(curDesc.months) ? deepClone(curDesc.months) : [];
+      currentCal.descriptor = {
+        ...curDesc,
+        kind: 'custom',
+        id: curDesc.kind === 'custom' && curDesc.id ? curDesc.id : `custom:${Date.now().toString(36)}`,
+        disableBuiltinFestivals: true,
+        months: [...existingMonths, ...valid],
+      };
+      currentCal.descriptor.country = currentCal.descriptor.id;
+      await saveCurrentChar();
+      return valid.length;
+    },
     async saveCurrentAsPreset(name) {
       const cleanName = String(name || '').trim();
       if (!cleanName) throw new Error('请先输入预设名称');
