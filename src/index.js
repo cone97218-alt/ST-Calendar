@@ -24,6 +24,7 @@ async function bootstrap() {
     getCalendarContext: (query = '') => calendarReader.context(query),
     getWeather: () => calendarReader.weatherPrompt(),
     getWorkdayPrompt: () => calendarReader.workdayPrompt(),
+    getInjectPreview: () => injector.getPreview(),
     syncPrompts: () => injector.syncPrompts(),
   };
 

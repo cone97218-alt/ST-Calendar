@@ -291,6 +291,14 @@ async function runTests() {
   assert.equal(fetchCalls[0].body.model, 'gemini-2.5-flash', '应自动复用柏宝书副 API 模型');
   assert.ok(root.innerHTML.includes('星灯节'), 'AI 返回的节日结果应渲染在列表中');
 
+  // 5.8 测试下一轮注入预览弹窗
+  root.dispatch('click', fakeClick('close-ai'));
+  root.dispatch('click', fakeClick('open-preview'));
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(root.innerHTML.includes('注入预览'), '应能打开下一轮注入预览弹窗');
+  assert.ok(root.innerHTML.includes('当前环境天气'), '预览弹窗应展示即将注入的天气提示词');
+  assert.ok(host.STCalendar.getInjectPreview().combined.includes('当前环境天气'), '公开接口应返回注入预览');
+
   // 6. 模拟热重载（再次执行 bundle），验证旧实例幂等清理不重复注入入口
   vm.runInContext(bundleCode, ctx);
   await new Promise(r => setTimeout(r, 60));

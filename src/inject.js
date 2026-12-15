@@ -1,13 +1,12 @@
-// 对话上下文自动注入：通过 ST 原生 setExtensionPrompt 注入日历线索、作息与天气提示
+// 对话上下文自动注入与下一轮注入预览：通过 ST 原生 setExtensionPrompt 注入日历线索、作息与天气提示
 
 function createPromptInjector({ store, calendarReader }) {
-  function syncPrompts() {
-    const ctx = getStContext();
-    if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
-
+  function buildPreviewData() {
     const cfg = store.getGlobal().injectConfig || {};
     const depth = Number.isFinite(Number(cfg.depth)) ? Number(cfg.depth) : 1;
     const position = Number.isFinite(Number(cfg.position)) ? Number(cfg.position) : 1;
+    const msgs = getChatMessages();
+    const timeInfo = readPhoneTime(msgs);
 
     // 1. 日历线索
     let calText = '';
@@ -20,7 +19,6 @@ function createPromptInjector({ store, calendarReader }) {
         }
       } catch {}
     }
-    ctx.setExtensionPrompt(PROMPT_KEY_CALENDAR, calText, position, depth);
 
     // 2. 作息/节假日提示
     let workdayText = '';
@@ -30,7 +28,6 @@ function createPromptInjector({ store, calendarReader }) {
         if (w?.prompt) workdayText = `[作息与节假日：\n${w.prompt}\n]`;
       } catch {}
     }
-    ctx.setExtensionPrompt(PROMPT_KEY_WORKDAY, workdayText, position, depth);
 
     // 3. 环境天气提示
     let weatherText = '';
@@ -40,7 +37,35 @@ function createPromptInjector({ store, calendarReader }) {
         if (we?.prompt) weatherText = `[当前环境天气：\n${we.prompt}\n]`;
       } catch {}
     }
-    ctx.setExtensionPrompt(PROMPT_KEY_WEATHER, weatherText, position, depth);
+
+    const combined = [calText, workdayText, weatherText].filter(Boolean).join('\n\n');
+
+    return {
+      depth,
+      position,
+      positionLabel: position === 0 ? '主提示词后' : `聊天内 @ Depth ${depth}`,
+      storyTime: [timeInfo?.date, timeInfo?.weekday, timeInfo?.time].filter(Boolean).join(' '),
+      timeSource: timeInfo?.source === 'story' ? '剧情时间' : '现实时间',
+      sections: [
+        { key: 'calendar', title: '日历线索', enabled: Boolean(cfg.injectCalendar), text: calText },
+        { key: 'workday', title: '作息与节假日', enabled: Boolean(cfg.injectWorkday), text: workdayText },
+        { key: 'weather', title: '环境天气与节气', enabled: Boolean(cfg.injectWeather), text: weatherText },
+      ],
+      calText,
+      workdayText,
+      weatherText,
+      combined,
+    };
+  }
+
+  function syncPrompts() {
+    const ctx = getStContext();
+    if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
+
+    const data = buildPreviewData();
+    ctx.setExtensionPrompt(PROMPT_KEY_CALENDAR, data.calText, data.position, data.depth);
+    ctx.setExtensionPrompt(PROMPT_KEY_WORKDAY, data.workdayText, data.position, data.depth);
+    ctx.setExtensionPrompt(PROMPT_KEY_WEATHER, data.weatherText, data.position, data.depth);
   }
 
   function bindEvents() {
@@ -82,6 +107,7 @@ function createPromptInjector({ store, calendarReader }) {
   }
 
   return {
+    getPreview: buildPreviewData,
     syncPrompts,
     bindEvents,
   };

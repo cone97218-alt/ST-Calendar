@@ -1,7 +1,7 @@
-// ST-Calendar Bundle | build 45f9cbee | 2026-12-15T22:22:01.093Z
+// ST-Calendar Bundle | build 835a919c | 2026-12-15T22:28:01.922Z
 (function () {
   'use strict';
-  const BUILD_HASH = '45f9cbee';
+  const BUILD_HASH = '835a919c';
 
 // === src/constants.js ===
 // ST-Calendar 常量与配置键
@@ -2796,16 +2796,15 @@ function createCalendarAiService({ store }) {
 }
 
 // === src/inject.js ===
-// 对话上下文自动注入：通过 ST 原生 setExtensionPrompt 注入日历线索、作息与天气提示
+// 对话上下文自动注入与下一轮注入预览：通过 ST 原生 setExtensionPrompt 注入日历线索、作息与天气提示
 
 function createPromptInjector({ store, calendarReader }) {
-  function syncPrompts() {
-    const ctx = getStContext();
-    if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
-
+  function buildPreviewData() {
     const cfg = store.getGlobal().injectConfig || {};
     const depth = Number.isFinite(Number(cfg.depth)) ? Number(cfg.depth) : 1;
     const position = Number.isFinite(Number(cfg.position)) ? Number(cfg.position) : 1;
+    const msgs = getChatMessages();
+    const timeInfo = readPhoneTime(msgs);
 
     // 1. 日历线索
     let calText = '';
@@ -2818,7 +2817,6 @@ function createPromptInjector({ store, calendarReader }) {
         }
       } catch {}
     }
-    ctx.setExtensionPrompt(PROMPT_KEY_CALENDAR, calText, position, depth);
 
     // 2. 作息/节假日提示
     let workdayText = '';
@@ -2828,7 +2826,6 @@ function createPromptInjector({ store, calendarReader }) {
         if (w?.prompt) workdayText = `[作息与节假日：\n${w.prompt}\n]`;
       } catch {}
     }
-    ctx.setExtensionPrompt(PROMPT_KEY_WORKDAY, workdayText, position, depth);
 
     // 3. 环境天气提示
     let weatherText = '';
@@ -2838,7 +2835,35 @@ function createPromptInjector({ store, calendarReader }) {
         if (we?.prompt) weatherText = `[当前环境天气：\n${we.prompt}\n]`;
       } catch {}
     }
-    ctx.setExtensionPrompt(PROMPT_KEY_WEATHER, weatherText, position, depth);
+
+    const combined = [calText, workdayText, weatherText].filter(Boolean).join('\n\n');
+
+    return {
+      depth,
+      position,
+      positionLabel: position === 0 ? '主提示词后' : `聊天内 @ Depth ${depth}`,
+      storyTime: [timeInfo?.date, timeInfo?.weekday, timeInfo?.time].filter(Boolean).join(' '),
+      timeSource: timeInfo?.source === 'story' ? '剧情时间' : '现实时间',
+      sections: [
+        { key: 'calendar', title: '日历线索', enabled: Boolean(cfg.injectCalendar), text: calText },
+        { key: 'workday', title: '作息与节假日', enabled: Boolean(cfg.injectWorkday), text: workdayText },
+        { key: 'weather', title: '环境天气与节气', enabled: Boolean(cfg.injectWeather), text: weatherText },
+      ],
+      calText,
+      workdayText,
+      weatherText,
+      combined,
+    };
+  }
+
+  function syncPrompts() {
+    const ctx = getStContext();
+    if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
+
+    const data = buildPreviewData();
+    ctx.setExtensionPrompt(PROMPT_KEY_CALENDAR, data.calText, data.position, data.depth);
+    ctx.setExtensionPrompt(PROMPT_KEY_WORKDAY, data.workdayText, data.position, data.depth);
+    ctx.setExtensionPrompt(PROMPT_KEY_WEATHER, data.weatherText, data.position, data.depth);
   }
 
   function bindEvents() {
@@ -2880,6 +2905,7 @@ function createPromptInjector({ store, calendarReader }) {
   }
 
   return {
+    getPreview: buildPreviewData,
     syncPrompts,
     bindEvents,
   };
@@ -3044,6 +3070,8 @@ function uiIcon(name) {
     lock: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
     check: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
     undo: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
   };
   return icons[name] || '';
 }
@@ -3678,6 +3706,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     aiSchedules: [],
     aiBusy: false,
     weatherModalOpen: false,
+    previewOpen: false,
     fetchedModels: [],
     fetchingModels: false,
     testingApi: false,
@@ -3783,7 +3812,10 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         </div>
 
         <hr class="stc-divider">
-        <div style="font-size:12.5px; font-weight:600; margin-bottom:8px;">上下文自动注入</div>
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <span style="font-size:12.5px; font-weight:600;">上下文自动注入</span>
+          <button type="button" class="stc-icon-btn is-sm" data-action="open-preview" title="预览下一轮注入">${uiIcon('eye')}</button>
+        </div>
 
         <div class="stc-row-flex" style="margin-bottom:8px;">
           <span style="font-size:12.5px;">日历线索</span>
@@ -4244,6 +4276,57 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     `;
   }
 
+  function renderPreviewModal() {
+    if (!ui.previewOpen) return '';
+    const data = injector.getPreview();
+    return `
+      <div class="stc-submodal-backdrop" data-action="close-preview">
+        <div class="stc-submodal" data-stop-close>
+          <div class="stc-submodal-head">
+            <div style="display:flex; align-items:center; gap:7px; font-weight:600; font-size:14px;">
+              ${uiIcon('eye')}
+              <span>注入预览</span>
+            </div>
+            <div style="display:flex; gap:4px;">
+              <button type="button" class="stc-icon-btn is-sm" data-action="copy-preview" title="复制完整注入文本">${uiIcon('copy')}</button>
+              <button type="button" class="stc-icon-btn is-sm" data-action="refresh-preview" title="刷新预览">${uiIcon('refresh')}</button>
+              <button type="button" class="stc-icon-btn is-sm" data-action="close-preview" title="关闭">${uiIcon('close')}</button>
+            </div>
+          </div>
+          <div class="stc-submodal-body">
+            <div class="stc-card" style="display:flex; flex-direction:column; gap:6px; font-size:12px;">
+              <div class="stc-row-flex">
+                <span class="stc-hint">识别时间</span>
+                <span><strong>${escapeHtml(data.storyTime || '未识别')}</strong> <span class="stc-tag">${escapeHtml(data.timeSource)}</span></span>
+              </div>
+              <div class="stc-row-flex">
+                <span class="stc-hint">注入位置</span>
+                <span class="stc-tag">${escapeHtml(data.positionLabel)}</span>
+              </div>
+              <div class="stc-row-flex">
+                <span class="stc-hint">预计字数</span>
+                <span>${data.combined.length} 字</span>
+              </div>
+            </div>
+
+            ${data.sections.map(sec => `
+              <div class="stc-card">
+                <div class="stc-row-flex" style="margin-bottom:6px;">
+                  <strong style="font-size:12.5px;">${escapeHtml(sec.title)}</strong>
+                  <span class="stc-tag">${!sec.enabled ? '已关闭' : (sec.text ? '将注入' : '本轮无内容')}</span>
+                </div>
+                ${sec.text
+                  ? `<pre style="margin:0; white-space:pre-wrap; word-break:break-word; font-family:inherit; font-size:12px; line-height:1.5; opacity:0.92;">${escapeHtml(sec.text)}</pre>`
+                  : `<div class="stc-hint">${!sec.enabled ? '该项注入开关未开启，可在「设置 → 接口」中开启。' : '当前日期/条件下暂无需要注入的内容。'}</div>`
+                }
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderConfirmModal() {
     if (!ui.confirmModal) return '';
     return `
@@ -4357,6 +4440,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           </div>
           <div class="stc-header-actions">
             <button type="button" class="stc-icon-btn" data-action="today" title="回到本月">${uiIcon('today')}</button>
+            <button type="button" class="stc-icon-btn" data-action="open-preview" title="预览下一轮注入提示词">${uiIcon('eye')}</button>
             <button type="button" class="stc-icon-btn${ui.reloading ? ' is-spinning' : ''}" data-action="refresh-reload" title="刷新并检查热更新">${uiIcon('refresh')}</button>
             <button type="button" class="stc-icon-btn" data-action="open-ai" title="AI 构想与推演">${uiIcon('sparkles')}</button>
             <button type="button" class="stc-icon-btn" data-action="open-settings" title="设置">${uiIcon('tuning')}</button>
@@ -4406,6 +4490,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         ${renderSettingsModal(calState, calendar, weatherInfo)}
         ${renderAiModal()}
         ${renderWeatherModal(weatherInfo, weatherConfig)}
+        ${renderPreviewModal()}
         ${renderConfirmModal()}
       </div>
     `;
@@ -4530,6 +4615,20 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
 
       if (action === 'open-weather-modal') { ui.weatherModalOpen = true; render(); return; }
       if (action === 'close-weather-modal') { ui.weatherModalOpen = false; render(); return; }
+      if (action === 'open-preview') { injector.syncPrompts(); ui.previewOpen = true; render(); return; }
+      if (action === 'close-preview') { ui.previewOpen = false; render(); return; }
+      if (action === 'refresh-preview') { injector.syncPrompts(); render(); notify('info', '预览已刷新'); return; }
+      if (action === 'copy-preview') {
+        const text = injector.getPreview().combined;
+        if (!text) { notify('warning', '当前没有可复制的注入内容'); return; }
+        try {
+          await (host.navigator?.clipboard || navigator.clipboard).writeText(text);
+          notify('success', '已复制下一轮注入文本');
+        } catch {
+          notify('warning', '复制失败，请手动选中复制');
+        }
+        return;
+      }
       if (action === 'jump-weather-settings') { ui.weatherModalOpen = false; ui.settingsOpen = true; ui.settingsTab = 'weather'; render(); return; }
       if (action === 'jump-api-settings') { ui.aiOpen = false; ui.settingsOpen = true; ui.settingsTab = 'api'; ui.selectedChannelKey = null; render(); return; }
 
@@ -4860,6 +4959,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
   doc.addEventListener('keydown', e => {
     if (!ui.open || e.key !== 'Escape') return;
     if (ui.confirmModal) { ui.confirmModal = null; render(); return; }
+    if (ui.previewOpen) { ui.previewOpen = false; render(); return; }
     if (ui.weatherModalOpen) { ui.weatherModalOpen = false; render(); return; }
     if (ui.settingsOpen) { ui.settingsOpen = false; ui.selectedChannelKey = null; render(); return; }
     if (ui.aiOpen) { ui.aiOpen = false; render(); return; }
@@ -4942,6 +5042,7 @@ async function bootstrap() {
     getCalendarContext: (query = '') => calendarReader.context(query),
     getWeather: () => calendarReader.weatherPrompt(),
     getWorkdayPrompt: () => calendarReader.workdayPrompt(),
+    getInjectPreview: () => injector.getPreview(),
     syncPrompts: () => injector.syncPrompts(),
   };
 

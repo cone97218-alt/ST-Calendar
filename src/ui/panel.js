@@ -34,6 +34,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     aiSchedules: [],
     aiBusy: false,
     weatherModalOpen: false,
+    previewOpen: false,
     fetchedModels: [],
     fetchingModels: false,
     testingApi: false,
@@ -139,7 +140,10 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         </div>
 
         <hr class="stc-divider">
-        <div style="font-size:12.5px; font-weight:600; margin-bottom:8px;">上下文自动注入</div>
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <span style="font-size:12.5px; font-weight:600;">上下文自动注入</span>
+          <button type="button" class="stc-icon-btn is-sm" data-action="open-preview" title="预览下一轮注入">${uiIcon('eye')}</button>
+        </div>
 
         <div class="stc-row-flex" style="margin-bottom:8px;">
           <span style="font-size:12.5px;">日历线索</span>
@@ -600,6 +604,57 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     `;
   }
 
+  function renderPreviewModal() {
+    if (!ui.previewOpen) return '';
+    const data = injector.getPreview();
+    return `
+      <div class="stc-submodal-backdrop" data-action="close-preview">
+        <div class="stc-submodal" data-stop-close>
+          <div class="stc-submodal-head">
+            <div style="display:flex; align-items:center; gap:7px; font-weight:600; font-size:14px;">
+              ${uiIcon('eye')}
+              <span>注入预览</span>
+            </div>
+            <div style="display:flex; gap:4px;">
+              <button type="button" class="stc-icon-btn is-sm" data-action="copy-preview" title="复制完整注入文本">${uiIcon('copy')}</button>
+              <button type="button" class="stc-icon-btn is-sm" data-action="refresh-preview" title="刷新预览">${uiIcon('refresh')}</button>
+              <button type="button" class="stc-icon-btn is-sm" data-action="close-preview" title="关闭">${uiIcon('close')}</button>
+            </div>
+          </div>
+          <div class="stc-submodal-body">
+            <div class="stc-card" style="display:flex; flex-direction:column; gap:6px; font-size:12px;">
+              <div class="stc-row-flex">
+                <span class="stc-hint">识别时间</span>
+                <span><strong>${escapeHtml(data.storyTime || '未识别')}</strong> <span class="stc-tag">${escapeHtml(data.timeSource)}</span></span>
+              </div>
+              <div class="stc-row-flex">
+                <span class="stc-hint">注入位置</span>
+                <span class="stc-tag">${escapeHtml(data.positionLabel)}</span>
+              </div>
+              <div class="stc-row-flex">
+                <span class="stc-hint">预计字数</span>
+                <span>${data.combined.length} 字</span>
+              </div>
+            </div>
+
+            ${data.sections.map(sec => `
+              <div class="stc-card">
+                <div class="stc-row-flex" style="margin-bottom:6px;">
+                  <strong style="font-size:12.5px;">${escapeHtml(sec.title)}</strong>
+                  <span class="stc-tag">${!sec.enabled ? '已关闭' : (sec.text ? '将注入' : '本轮无内容')}</span>
+                </div>
+                ${sec.text
+                  ? `<pre style="margin:0; white-space:pre-wrap; word-break:break-word; font-family:inherit; font-size:12px; line-height:1.5; opacity:0.92;">${escapeHtml(sec.text)}</pre>`
+                  : `<div class="stc-hint">${!sec.enabled ? '该项注入开关未开启，可在「设置 → 接口」中开启。' : '当前日期/条件下暂无需要注入的内容。'}</div>`
+                }
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderConfirmModal() {
     if (!ui.confirmModal) return '';
     return `
@@ -713,6 +768,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           </div>
           <div class="stc-header-actions">
             <button type="button" class="stc-icon-btn" data-action="today" title="回到本月">${uiIcon('today')}</button>
+            <button type="button" class="stc-icon-btn" data-action="open-preview" title="预览下一轮注入提示词">${uiIcon('eye')}</button>
             <button type="button" class="stc-icon-btn${ui.reloading ? ' is-spinning' : ''}" data-action="refresh-reload" title="刷新并检查热更新">${uiIcon('refresh')}</button>
             <button type="button" class="stc-icon-btn" data-action="open-ai" title="AI 构想与推演">${uiIcon('sparkles')}</button>
             <button type="button" class="stc-icon-btn" data-action="open-settings" title="设置">${uiIcon('tuning')}</button>
@@ -762,6 +818,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         ${renderSettingsModal(calState, calendar, weatherInfo)}
         ${renderAiModal()}
         ${renderWeatherModal(weatherInfo, weatherConfig)}
+        ${renderPreviewModal()}
         ${renderConfirmModal()}
       </div>
     `;
@@ -886,6 +943,20 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
 
       if (action === 'open-weather-modal') { ui.weatherModalOpen = true; render(); return; }
       if (action === 'close-weather-modal') { ui.weatherModalOpen = false; render(); return; }
+      if (action === 'open-preview') { injector.syncPrompts(); ui.previewOpen = true; render(); return; }
+      if (action === 'close-preview') { ui.previewOpen = false; render(); return; }
+      if (action === 'refresh-preview') { injector.syncPrompts(); render(); notify('info', '预览已刷新'); return; }
+      if (action === 'copy-preview') {
+        const text = injector.getPreview().combined;
+        if (!text) { notify('warning', '当前没有可复制的注入内容'); return; }
+        try {
+          await (host.navigator?.clipboard || navigator.clipboard).writeText(text);
+          notify('success', '已复制下一轮注入文本');
+        } catch {
+          notify('warning', '复制失败，请手动选中复制');
+        }
+        return;
+      }
       if (action === 'jump-weather-settings') { ui.weatherModalOpen = false; ui.settingsOpen = true; ui.settingsTab = 'weather'; render(); return; }
       if (action === 'jump-api-settings') { ui.aiOpen = false; ui.settingsOpen = true; ui.settingsTab = 'api'; ui.selectedChannelKey = null; render(); return; }
 
@@ -1216,6 +1287,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
   doc.addEventListener('keydown', e => {
     if (!ui.open || e.key !== 'Escape') return;
     if (ui.confirmModal) { ui.confirmModal = null; render(); return; }
+    if (ui.previewOpen) { ui.previewOpen = false; render(); return; }
     if (ui.weatherModalOpen) { ui.weatherModalOpen = false; render(); return; }
     if (ui.settingsOpen) { ui.settingsOpen = false; ui.selectedChannelKey = null; render(); return; }
     if (ui.aiOpen) { ui.aiOpen = false; render(); return; }
