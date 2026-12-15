@@ -147,6 +147,21 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         </div>
 
         <hr class="stc-divider">
+        <div style="font-size:12.5px; font-weight:600; margin-bottom:8px;">AI 推演携带上下文（角色卡默认全量发送）</div>
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <span style="font-size:12.5px;">携带激活世界书（角色前 + 角色后 + @D）</span>
+          <input id="stc-ctx-wi" type="checkbox" class="stc-switch" ${aiCfg.context?.includeWorldInfo !== false ? 'checked' : ''}>
+        </div>
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <span style="font-size:12.5px;">携带柏宝书剧情记忆</span>
+          <input id="stc-ctx-bbs" type="checkbox" class="stc-switch" ${aiCfg.context?.includeBaiBaiHistory !== false ? 'checked' : ''}>
+        </div>
+        <div class="stc-row-flex" style="margin-bottom:4px;">
+          <label class="stc-label" for="stc-ctx-floors" style="margin:0;">携带前文楼层数（0-50，不截断）</label>
+          <input id="stc-ctx-floors" class="stc-input" type="number" min="0" max="50" inputmode="numeric" value="${aiCfg.context?.recentFloors ?? 10}" style="width:76px; text-align:center;">
+        </div>
+
+        <hr class="stc-divider">
         <div class="stc-row-flex" style="margin-bottom:8px;">
           <span style="font-size:12.5px; font-weight:600;">上下文自动注入</span>
           <button type="button" class="stc-icon-btn is-sm" data-action="open-preview" title="预览下一轮注入">${uiIcon('eye')}</button>
@@ -964,7 +979,14 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
 
   function readApiFormFromDom() {
     const channelKey = root.querySelector('#stc-ai-channel')?.value || ui.selectedChannelKey || '__auto__';
-    const patch = { channelKey };
+    const patch = {
+      channelKey,
+      context: {
+        includeWorldInfo: root.querySelector('#stc-ctx-wi') ? Boolean(root.querySelector('#stc-ctx-wi').checked) : true,
+        includeBaiBaiHistory: root.querySelector('#stc-ctx-bbs') ? Boolean(root.querySelector('#stc-ctx-bbs').checked) : true,
+        recentFloors: Math.max(0, Math.min(50, Number(root.querySelector('#stc-ctx-floors')?.value ?? 10))),
+      },
+    };
     if (channelKey === '__custom__' && root.querySelector('#stc-api-url')) {
       patch.customApi = {
         url: root.querySelector('#stc-api-url')?.value?.trim() || '',

@@ -68,6 +68,11 @@ function defaultGlobalState() {
         workday: '',
         weather: '',
       },
+      context: {
+        includeWorldInfo: true,
+        includeBaiBaiHistory: true,
+        recentFloors: 10,
+      },
     },
     injectConfig: {
       injectCalendar: true,
@@ -124,6 +129,10 @@ function createCalendarStore() {
           prompts: {
             ...def.aiConfig.prompts,
             ...(saved.aiConfig?.prompts || {}),
+          },
+          context: {
+            ...def.aiConfig.context,
+            ...(saved.aiConfig?.context || {}),
           },
         },
         injectConfig: {
@@ -205,6 +214,10 @@ function createCalendarStore() {
         prompts: {
           ...globalState.aiConfig.prompts,
           ...(patch.prompts || {}),
+        },
+        context: {
+          ...globalState.aiConfig.context,
+          ...(patch.context || {}),
         },
       };
       await saveGlobal();

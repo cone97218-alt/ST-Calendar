@@ -281,40 +281,146 @@ function createCalendarAiService({ store }) {
     return content;
   }
 
-  function gatherStoryContext() {
+  function resolveAllMacros(input, ctx) {
+    let text = String(input == null ? '' : input);
+    if (!text) return '';
+    text = resolveRandomMacros(text);
+    if (typeof ctx?.substituteParams === 'function') {
+      try { text = String(ctx.substituteParams(text)); } catch {}
+    }
+    return resolveRandomMacros(text);
+  }
+
+  async function collectActiveWorldInfo(ctx, scanTexts) {
+    if (!ctx) return { before: '', after: '', combined: '' };
+    try {
+      const bb = ctx.extensionSettings?.baibai_book || {};
+      const excludedBooks = new Set((Array.isArray(bb.excludedWorldNames) ? bb.excludedWorldNames : []).map(s => String(s || '').toLowerCase()));
+      const compiled = (Array.isArray(bb.excludedWorldInfoPatterns) ? bb.excludedWorldInfoPatterns : [])
+        .filter(Boolean)
+        .map(pat => {
+          try { return new RegExp(pat, 'i'); } catch { return String(pat).toLowerCase(); }
+        });
+      const isExcluded = entry => {
+        const book = String(entry?.world || entry?.book || '').toLowerCase();
+        if (book && excludedBooks.has(book)) return true;
+        const comment = String(entry?.comment || entry?.name || '');
+        if (!comment) return false;
+        return compiled.some(rule => rule instanceof RegExp ? rule.test(comment) : comment.toLowerCase().includes(rule));
+      };
+
+      const chatArg = scanTexts.slice().reverse();
+      const mod = await host.Function('p', 'return import(new URL(p, location.href).href)')('/scripts/world-info.js');
+
+      if (typeof mod?.checkWorldInfo === 'function') {
+        try {
+          const res = await mod.checkWorldInfo(chatArg, 100000, true);
+          const set = res?.allActivatedEntries;
+          const entries = set ? Array.from(set instanceof Map ? set.values() : set) : [];
+          const rank = e => (e.position === 0 ? 0 : e.position === 1 ? 1 : e.position === 4 ? 3 : 2);
+          const kept = entries
+            .filter(e => e && !e.disable && typeof e.content === 'string' && e.content.trim() && !isExcluded(e))
+            .map((e, i) => ({ e, i }))
+            .sort((x, y) => {
+              const rx = rank(x.e), ry = rank(y.e);
+              if (rx !== ry) return rx - ry;
+              if (rx === 3) {
+                const dx = Number(x.e.depth) || 0, dy = Number(y.e.depth) || 0;
+                if (dx !== dy) return dy - dx;
+              }
+              const ox = Number(x.e.order) || 0, oy = Number(y.e.order) || 0;
+              if (ox !== oy) return ox - oy;
+              return x.i - y.i;
+            })
+            .map(item => item.e);
+
+          const fmt = e => (e.comment ? `[${e.comment}] ${e.content.trim()}` : e.content.trim());
+          const before = resolveAllMacros(kept.filter(e => e.position === 0).map(fmt).join('\n\n'), ctx);
+          const after = resolveAllMacros(kept.filter(e => e.position !== 0).map(fmt).join('\n\n'), ctx);
+          const combined = [before, after].filter(Boolean).join('\n\n');
+          if (combined) return { before, after, combined };
+        } catch {}
+      }
+
+      if (typeof mod?.getWorldInfoPrompt === 'function') {
+        const wi = await mod.getWorldInfoPrompt(chatArg, 100000, true);
+        const before = resolveAllMacros(String(wi?.worldInfoBefore || '').trim(), ctx);
+        const depthText = Array.isArray(wi?.worldInfoDepth)
+          ? wi.worldInfoDepth.slice().sort((x, y) => (Number(y.depth) || 0) - (Number(x.depth) || 0))
+              .map(d => (Array.isArray(d.entries) ? d.entries.join('\n') : '')).filter(Boolean).join('\n')
+          : '';
+        const after = resolveAllMacros([String(wi?.worldInfoAfter || '').trim(), depthText].filter(Boolean).join('\n\n'), ctx);
+        const combined = [before, after].filter(Boolean).join('\n\n');
+        return { before, after, combined };
+      }
+    } catch {}
+    return { before: '', after: '', combined: '' };
+  }
+
+  async function gatherStoryContext() {
     const ctx = getStContext();
     const msgs = getChatMessages();
+    const aiCtxCfg = store.getGlobal().aiConfig?.context || {};
+    const includeWorldInfo = aiCtxCfg.includeWorldInfo !== false;
+    const includeBaiBaiHistory = aiCtxCfg.includeBaiBaiHistory !== false;
+    const recentCount = Math.max(0, Math.min(50, Number(aiCtxCfg.recentFloors ?? 10)));
+
     const charName = ctx?.name2 || '';
     const userName = ctx?.name1 || '用户';
     const charObj = (ctx?.characterId != null && Array.isArray(ctx?.characters))
       ? ctx.characters[ctx.characterId]
       : null;
 
-    const charDesc = [
+    // 完整发送角色卡设定（不再硬截断）
+    const personaDesc = String(ctx?.powerUserSettings?.persona_description || '').trim();
+    const charDesc = resolveAllMacros([
       charName ? `角色名：${charName}` : '',
-      charObj?.description ? `角色设定：${String(charObj.description).slice(0, 900)}` : '',
-      charObj?.scenario ? `场景设定：${String(charObj.scenario).slice(0, 500)}` : '',
-    ].filter(Boolean).join('\n');
+      charObj?.description ? `角色设定：\n${String(charObj.description).trim()}` : '',
+      charObj?.personality ? `性格设定：\n${String(charObj.personality).trim()}` : '',
+      charObj?.scenario ? `场景设定：\n${String(charObj.scenario).trim()}` : '',
+      personaDesc ? `玩家人设（${userName}）：\n${personaDesc}` : '',
+    ].filter(Boolean).join('\n\n'), ctx);
 
-    // 优先读取柏宝书压缩剧情历史
+    // 近期楼层完整正文（可配楼层数，不再硬截断 500 字）
+    const validMsgs = msgs.filter(m => m && !m.is_system && typeof m.mes === 'string' && m.mes.trim());
+    const slicedMsgs = recentCount > 0 ? validMsgs.slice(-recentCount) : [];
+    const recentFloors = slicedMsgs
+      .map(m => `${m.is_user ? userName : (m.name || charName || '角色')}：${cleanStorySnippet(m.mes)}`)
+      .join('\n\n');
+
+    // 完整读取激活的世界书（角色前 + 角色后 + @D 深度条目，遵守柏宝书排除规则）
+    let worldInfoBefore = '';
+    let worldInfoAfter = '';
+    if (includeWorldInfo) {
+      const scanTexts = slicedMsgs.map(m => cleanStorySnippet(m.mes)).filter(Boolean);
+      const wi = await collectActiveWorldInfo(ctx, scanTexts);
+      worldInfoBefore = wi.before;
+      worldInfoAfter = wi.after;
+    }
+
+    // 柏宝书剧情压缩历史（不再硬截断 2200 字）
     let bbsHistory = '';
     const bbs = getBaiBaiBookApi();
-    if (bbs && typeof bbs.getHistory === 'function') {
+    if (includeBaiBaiHistory && bbs && typeof bbs.getHistory === 'function') {
       try {
         const h = bbs.getHistory({ before: msgs.length });
-        bbsHistory = String(h?.relativeText || h?.text || '').trim().slice(0, 2200);
+        bbsHistory = String(h?.relativeText || h?.text || '').trim();
       } catch {}
     }
 
-    // 近期楼层正文
-    const recentFloors = msgs
-      .filter(m => m && !m.is_system && typeof m.mes === 'string' && m.mes.trim())
-      .slice(-6)
-      .map(m => `${m.is_user ? userName : (m.name || charName || '角色')}：${cleanStorySnippet(m.mes).slice(0, 500)}`)
-      .join('\n\n');
+    const assembledContext = [
+      worldInfoBefore ? `【世界书（角色前）】\n${worldInfoBefore}` : '',
+      charDesc ? `【完整角色卡与人设】\n${charDesc}` : '',
+      worldInfoAfter ? `【世界书（角色后与深度条目）】\n${worldInfoAfter}` : '',
+      bbsHistory ? `【柏宝书剧情记忆】\n${bbsHistory}` : '',
+      recentFloors ? `【近期剧情前文（最近 ${slicedMsgs.length} 楼）】\n${recentFloors}` : '',
+    ].filter(Boolean).join('\n\n');
 
     return {
+      assembledContext,
       charDesc,
+      worldInfoBefore,
+      worldInfoAfter,
       bbsHistory,
       recentFloors,
       userName,
@@ -377,11 +483,9 @@ function createCalendarAiService({ store }) {
         .slice(0, 30)
         .map(it => `${it.month}月${it.day}日：${it.name}`);
 
-      const storyCtx = gatherStoryContext();
+      const storyCtx = await gatherStoryContext();
       const userParts = [
-        storyCtx.charDesc ? `【角色与背景】\n${storyCtx.charDesc}` : '',
-        storyCtx.bbsHistory ? `【柏宝书剧情记忆】\n${storyCtx.bbsHistory}` : '',
-        storyCtx.recentFloors ? `【近期剧情】\n${storyCtx.recentFloors}` : '',
+        storyCtx.assembledContext,
         `【当前历法】${desc.title || '公历'}（共 ${maxMonths} 个月）`,
         existing.length ? `【已有节日参考（请勿重复）】\n${existing.join('、')}` : '',
         setting ? `【用户特别要求/世界观】${setting}` : '',
@@ -417,11 +521,9 @@ function createCalendarAiService({ store }) {
       const locInfo = resolveStoryLocation(msgs);
       const loc = locInfo.location || calState.weatherConfig?.defaultCity || '未指定';
 
-      const storyCtx = gatherStoryContext();
+      const storyCtx = await gatherStoryContext();
       const userParts = [
-        storyCtx.charDesc ? `【角色与背景】\n${storyCtx.charDesc}` : '',
-        storyCtx.bbsHistory ? `【柏宝书剧情记忆】\n${storyCtx.bbsHistory}` : '',
-        storyCtx.recentFloors ? `【近期剧情】\n${storyCtx.recentFloors}` : '',
+        storyCtx.assembledContext,
         `【当前剧情时间】${currentDateStr}${timeInfo?.time ? ` ${timeInfo.time}` : ''}`,
         `【当前地点】${loc}`,
         `【推演天数】未来 ${Math.max(1, Math.min(14, Number(days) || 7))} 天`,
@@ -469,11 +571,9 @@ function createCalendarAiService({ store }) {
       return { events, weathers };
     },
     async deduceWorkday({ note = '' } = {}) {
-      const storyCtx = gatherStoryContext();
+      const storyCtx = await gatherStoryContext();
       const userParts = [
-        storyCtx.charDesc ? `【角色与背景】\n${storyCtx.charDesc}` : '',
-        storyCtx.bbsHistory ? `【柏宝书剧情记忆】\n${storyCtx.bbsHistory}` : '',
-        storyCtx.recentFloors ? `【近期剧情】\n${storyCtx.recentFloors}` : '',
+        storyCtx.assembledContext,
         note ? `【用户补充要求】${note}` : '',
         '请根据上述信息推演一套贴合角色身份的工作日/节假日与24小时分时段作息配置，只返回 JSON。',
       ].filter(Boolean).join('\n\n');
@@ -512,10 +612,9 @@ function createCalendarAiService({ store }) {
       const calState = store.getCurrentCalendar();
       const loc = locInfo.location || calState.weatherConfig?.defaultCity || '未指定';
       const era = calState.weatherConfig?.worldEra || 'auto';
-      const storyCtx = gatherStoryContext();
+      const storyCtx = await gatherStoryContext();
       const userParts = [
-        storyCtx.charDesc ? `【角色与背景】\n${storyCtx.charDesc}` : '',
-        storyCtx.recentFloors ? `【近期剧情】\n${storyCtx.recentFloors}` : '',
+        storyCtx.assembledContext,
         `【当前时间】${[timeInfo?.date, timeInfo?.weekday, timeInfo?.time].filter(Boolean).join(' ') || '未知'}`,
         `【当前地点】${loc}（文风设定：${era}）`,
         mood ? `【氛围/天气偏好】${mood}` : '',
