@@ -35,6 +35,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     aiBusy: false,
     weatherModalOpen: false,
     previewOpen: false,
+    themeBarOpen: false,
     fetchedModels: [],
     fetchingModels: false,
     testingApi: false,
@@ -676,8 +677,24 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     `;
   }
 
+  const UI_THEMES = [
+    { id: 'smart', name: '跟随酒馆', swatch: 'linear-gradient(135deg,#4f566b,#c89b6d)' },
+    { id: 'paper', name: '手账纸韵', swatch: '#f6f1e7' },
+    { id: 'midnight', name: '夜空琉璃', swatch: '#111520' },
+    { id: 'ink', name: '青瓷水墨', swatch: '#3d7a6c' },
+    { id: 'sakura', name: '落樱薄雾', swatch: '#f4b6c8' },
+  ];
+
+  function applyThemeAttr(overrideTheme = null) {
+    const theme = overrideTheme || store.getGlobal().uiTheme || 'smart';
+    root.dataset.theme = theme;
+    root.setAttribute('data-theme', theme);
+    return theme;
+  }
+
   function render() {
     if (!ui.open) return;
+    const currentTheme = applyThemeAttr();
     const calState = store.getCurrentCalendar();
     const calendar = getActiveMonth();
     const selected = calendar.days.find(d => d.day === ui.selectedDay);
@@ -768,6 +785,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           </div>
           <div class="stc-header-actions">
             <button type="button" class="stc-icon-btn" data-action="today" title="回到本月">${uiIcon('today')}</button>
+            <button type="button" class="stc-icon-btn" data-action="toggle-theme-bar" title="切换外观主题">${uiIcon('palette')}</button>
             <button type="button" class="stc-icon-btn" data-action="open-preview" title="预览下一轮注入提示词">${uiIcon('eye')}</button>
             <button type="button" class="stc-icon-btn${ui.reloading ? ' is-spinning' : ''}" data-action="refresh-reload" title="刷新并检查热更新">${uiIcon('refresh')}</button>
             <button type="button" class="stc-icon-btn" data-action="open-ai" title="AI 构想与推演">${uiIcon('sparkles')}</button>
@@ -775,6 +793,16 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
             <button type="button" class="stc-icon-btn" data-action="close-panel" title="关闭">${uiIcon('close')}</button>
           </div>
         </header>
+        ${ui.themeBarOpen ? `
+          <div class="stc-theme-bar">
+            ${UI_THEMES.map(t => `
+              <button type="button" class="stc-theme-chip${currentTheme === t.id ? ' is-active' : ''}" data-action="select-theme" data-theme="${t.id}">
+                <span class="stc-theme-swatch" style="background:${t.swatch};"></span>
+                <span>${t.name}</span>
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
 
         <div class="stc-body">
           <div class="stc-month-bar">
@@ -889,6 +917,14 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       if (action === 'prev-month') { ui.monthOffset -= 1; ui.selectedDay = null; render(); return; }
       if (action === 'next-month') { ui.monthOffset += 1; ui.selectedDay = null; render(); return; }
       if (action === 'today') { ui.monthOffset = 0; ui.selectedDay = null; render(); return; }
+      if (action === 'toggle-theme-bar') { ui.themeBarOpen = !ui.themeBarOpen; render(); return; }
+      if (action === 'select-theme') {
+        const nextTheme = actionEl.dataset.theme || 'smart';
+        applyThemeAttr(nextTheme);
+        store.setUiTheme(nextTheme).catch(() => {});
+        render();
+        return;
+      }
       if (action === 'view-month') { ui.selectedDay = null; render(); return; }
 
       if (action === 'refresh-reload') {

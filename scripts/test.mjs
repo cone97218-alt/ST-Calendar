@@ -175,8 +175,8 @@ function createFakeHost() {
     },
     SillyTavern: { getContext: () => stCtx },
     STBaiBaiBook: {
-      getHistory: () => ({ text: '两人正在王都准备参加春日祭典。' }),
-      getVar: (k) => (k === 'state.location' ? '杭州' : null),
+      getHistory: () => ({ text: '两人正在王都准备参加春日祭典。', nodes: [{ timeEnd: '2026年5月1日 下午' }] }),
+      getVar: (k) => (k === 'state.location' ? '杭州' : (k === 'state.time' ? '2026年5月1日 下午' : null)),
     },
     async fetch(url, opts) {
       fetchCalls.push({ url, body: opts?.body ? JSON.parse(opts.body) : null });
@@ -298,6 +298,21 @@ async function runTests() {
   assert.ok(root.innerHTML.includes('注入预览'), '应能打开下一轮注入预览弹窗');
   assert.ok(root.innerHTML.includes('当前环境天气'), '预览弹窗应展示即将注入的天气提示词');
   assert.ok(host.STCalendar.getInjectPreview().combined.includes('当前环境天气'), '公开接口应返回注入预览');
+
+  // 5.9 测试主题切换与柏宝书无冒号时钟时间识别
+  root.dispatch('click', fakeClick('close-preview'));
+  root.dispatch('click', fakeClick('toggle-theme-bar'));
+  root.dispatch('click', fakeClick('select-theme', { theme: 'ink' }));
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(root.getAttribute('data-theme'), 'ink', '切换青瓷水墨主题应立即生效');
+
+  // 替换聊天正文为普通文本（无✧顶栏），验证仍能从柏宝书读取到剧情时间（而非现实兜底）
+  host.SillyTavern.getContext().chat = [
+    { is_user: false, name: 'Alice', mes: '我们在城门口汇合吧。' },
+  ];
+  const bbsPreview = host.STCalendar.getInjectPreview();
+  assert.equal(bbsPreview.timeSource, '柏宝书', '正文无时间栏时应自动从柏宝书读取剧情时间');
+  assert.ok(bbsPreview.storyTime.includes('2026年5月1日'), '应解析出柏宝书中的剧情日期');
 
   // 6. 模拟热重载（再次执行 bundle），验证旧实例幂等清理不重复注入入口
   vm.runInContext(bundleCode, ctx);

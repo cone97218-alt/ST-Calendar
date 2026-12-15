@@ -1,7 +1,7 @@
-// ST-Calendar Bundle | build 835a919c | 2026-12-15T22:28:01.922Z
+// ST-Calendar Bundle | build 29a2168d | 2026-12-15T22:32:00.320Z
 (function () {
   'use strict';
-  const BUILD_HASH = '835a919c';
+  const BUILD_HASH = '29a2168d';
 
 // === src/constants.js ===
 // ST-Calendar 常量与配置键
@@ -198,7 +198,12 @@ function parseAncientClock(raw) {
   return null;
 }
 
-function parseBbsTime(raw, { allowAncient = false } = {}) {
+function looksLikeDateText(text) {
+  if (!text || typeof text !== 'string') return false;
+  return /(?:\d{2,4}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}日?)?)|(?:\d{1,2}\s*月\s*\d{1,2}\s*[日号])|(?:[一二三四五六七八九十冬腊正元]{1,3}月\s*[初十廿卅一二三四五六七八九]{1,3})|(?:第\s*\d+\s*天)|(?:[甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]年)/u.test(text);
+}
+
+function parseBbsTime(raw, { allowAncient = true, allowDateOnly = true } = {}) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   let text = raw.trim();
   let weekday = '';
@@ -222,11 +227,19 @@ function parseBbsTime(raw, { allowAncient = false } = {}) {
       const datePart = text.replace(ancient.token, '').replace(/[·•\s]+$/u, '').replace(/\s+/g, ' ').trim();
       return {
         source: 'story',
-        date: known(datePart || text),
-        weekday: known(weekday || ancient.token),
+        date: known(datePart || ''),
+        weekday: known(weekday || ''),
         time: ancient.time,
       };
     }
+  }
+  if (allowDateOnly && looksLikeDateText(text)) {
+    return {
+      source: 'story',
+      date: known(text),
+      weekday: known(weekday),
+      time: '',
+    };
   }
   return null;
 }
@@ -236,17 +249,32 @@ function parseTopFormatTime(body) {
   const bars = [...body.matchAll(/✧([^✧\r\n]+?[|｜][^✧\r\n]+?)✧/gu)];
   for (let i = bars.length - 1; i >= 0; i--) {
     const timeField = bars[i][1].split(/[|｜]/)[0]?.trim();
-    const parsed = parseBbsTime(timeField, { allowAncient: true });
-    if (parsed) return parsed;
+    const parsed = parseBbsTime(timeField, { allowAncient: true, allowDateOnly: true });
+    if (parsed) return { ...parsed, sourceLabel: '剧情顶栏' };
+  }
+  return null;
+}
+
+function parseStoryBodyTime(body) {
+  if (typeof body !== 'string' || !body.trim()) return null;
+  const labeled = [...body.matchAll(/(?:【|\(|\[|`|\b)(?:时间|日期|剧情时间|当前时间|Time|Date)\s*[:：=＝]\s*([^】\)\]`\r\n]{2,48})(?:】|\)|\]|`|$|\r|\n)/giu)];
+  for (let i = labeled.length - 1; i >= 0; i--) {
+    const parsed = parseBbsTime(labeled[i][1].trim(), { allowAncient: true, allowDateOnly: true });
+    if (parsed) return { ...parsed, sourceLabel: '剧情正文' };
+  }
+  const fullDate = [...body.matchAll(/((?:1\d{3}|2\d{3})\s*[年\-/.]\s*\d{1,2}\s*[月\-/.]\s*\d{1,2}\s*日?(?:\s*(?:星期[一二三四五六日天]|周[一二三四五六日天]))?(?:\s*(?:上午|下午|中午|凌晨|清晨|早晨|早上|晚上|夜间)?\s*\d{1,2}\s*[:：]\s*\d{2})?)/gu)];
+  if (fullDate.length) {
+    const parsed = parseBbsTime(fullDate[fullDate.length - 1][1].trim(), { allowAncient: true, allowDateOnly: true });
+    if (parsed) return { ...parsed, sourceLabel: '剧情正文' };
   }
   return null;
 }
 
 function readLeafClock(leaf) {
   if (!leaf || typeof leaf !== 'object') return null;
-  for (const candidate of [leaf.timeEnd, leaf.delta?.time, leaf.timeStart, leaf.timeLabel]) {
-    const parsed = parseBbsTime(candidate);
-    if (parsed) return parsed;
+  for (const candidate of [leaf.timeEnd, leaf.delta?.time, leaf.timeStart, leaf.timeLabel, leaf.time, leaf.date]) {
+    const parsed = parseBbsTime(candidate, { allowAncient: true, allowDateOnly: true });
+    if (parsed) return { ...parsed, sourceLabel: '柏宝书' };
   }
   return null;
 }
@@ -259,9 +287,19 @@ function readBaiBaiBookClock(messages = []) {
   const api = (typeof host !== 'undefined' && host?.STBaiBaiBook) || globalThis.STBaiBaiBook || (typeof window !== 'undefined' ? window.STBaiBaiBook : null);
   if (api) {
     try {
-      const stateTime = api.getVar?.('state.time') || api.getSnapshot?.()?.state?.time;
-      const parsedState = parseBbsTime(stateTime);
-      if (parsedState) return parsedState;
+      const snap = api.getSnapshot?.();
+      const candidates = [
+        api.getVar?.('state.time'),
+        api.getVar?.('state.date'),
+        snap?.state?.time,
+        snap?.state?.date,
+        snap?.time,
+        snap?.date,
+      ];
+      for (const c of candidates) {
+        const parsedState = parseBbsTime(c, { allowAncient: true, allowDateOnly: true });
+        if (parsedState) return { ...parsedState, sourceLabel: '柏宝书' };
+      }
     } catch {}
     try {
       const history = api.getInjectedHistory?.() || api.getHistory?.();
@@ -295,20 +333,27 @@ function latestAiFloor(messages, beforeIndex = messages.length) {
 }
 
 function readPhoneTime(messages, now = new Date()) {
-  // 结束戳代表最新AI楼结束时的剧情时间，不拿更旧楼层补当前时间。
   const floor = latestAiFloor(messages);
   const body = floor?.message.mes || '';
   const tags = [...body.matchAll(stamp)].map(stampFields);
   const current = tags.filter(tag => tag.kind === 'end').at(-1) || tags.at(-1);
-  if (current?.time) return { source: 'story', date: current.date, weekday: current.weekday, time: current.time };
-  if (!tags.length && floor) {
+  if (current && (current.time || current.date)) {
+    return { source: 'story', sourceLabel: '剧情戳', date: current.date, weekday: current.weekday, time: current.time || '' };
+  }
+  if (floor) {
     const topFormatClock = parseTopFormatTime(body);
     if (topFormatClock) return topFormatClock;
-    const bbsClock = readBaiBaiBookClock(messages);
-    if (bbsClock) return bbsClock;
+  }
+  const bbsClock = readBaiBaiBookClock(messages);
+  if (bbsClock) return bbsClock;
+  if (floor) {
+    const bodyClock = parseStoryBodyTime(body);
+    if (bodyClock) return bodyClock;
   }
   return {
-    source: 'real', date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+    source: 'real',
+    sourceLabel: '现实兜底',
+    date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
     weekday: now.toLocaleDateString('zh-CN', { weekday: 'long' }),
     time: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
   };
@@ -2073,6 +2118,7 @@ async function idbSet(key, val) {
 
 function defaultGlobalState() {
   return {
+    uiTheme: 'smart',
     customPresets: [],
     aiConfig: {
       // '__auto__' 自动优先柏宝书/柏宝绘渠道；'__custom__' 独立副 API；'__main__' 跟随主接口；或具体渠道 key
@@ -2133,6 +2179,7 @@ function createCalendarStore() {
     if (saved && typeof saved === 'object') {
       const def = defaultGlobalState();
       globalState = {
+        uiTheme: String(saved.uiTheme || 'smart'),
         customPresets: Array.isArray(saved.customPresets) ? saved.customPresets : [],
         aiConfig: {
           ...def.aiConfig,
@@ -2209,6 +2256,10 @@ function createCalendarStore() {
       if (key !== currentCharKey) {
         await loadForCurrentChar(true);
       }
+    },
+    async setUiTheme(theme) {
+      globalState.uiTheme = String(theme || 'smart');
+      await saveGlobal();
     },
     async updateAiConfig(patch) {
       globalState.aiConfig = {
@@ -2843,7 +2894,7 @@ function createPromptInjector({ store, calendarReader }) {
       position,
       positionLabel: position === 0 ? '主提示词后' : `聊天内 @ Depth ${depth}`,
       storyTime: [timeInfo?.date, timeInfo?.weekday, timeInfo?.time].filter(Boolean).join(' '),
-      timeSource: timeInfo?.source === 'story' ? '剧情时间' : '现实时间',
+      timeSource: timeInfo?.sourceLabel || (timeInfo?.source === 'story' ? '剧情时间' : '现实兜底'),
       sections: [
         { key: 'calendar', title: '日历线索', enabled: Boolean(cfg.injectCalendar), text: calText },
         { key: 'workday', title: '作息与节假日', enabled: Boolean(cfg.injectWorkday), text: workdayText },
@@ -3072,6 +3123,7 @@ function uiIcon(name) {
     undo: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
     eye: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
     copy: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    palette: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".8" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".8" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".8" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".8" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.75 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z"/></svg>',
   };
   return icons[name] || '';
 }
@@ -3665,6 +3717,162 @@ function injectCalendarStyles() {
   color: var(--stc-muted);
   line-height: 1.45;
 }
+
+/* 浮动主题切换条 */
+.stc-theme-bar {
+  display: flex;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--stc-border);
+  background: var(--stc-surface);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.stc-theme-bar::-webkit-scrollbar {
+  display: none;
+}
+.stc-theme-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--stc-border);
+  background: var(--stc-bg);
+  color: var(--stc-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+.stc-theme-chip.is-active {
+  border-color: var(--stc-accent);
+  box-shadow: 0 0 0 1px var(--stc-accent);
+}
+.stc-theme-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  flex-shrink: 0;
+}
+
+/* 主题 2：手账纸韵 (paper) */
+#${ROOT_ID}[data-theme="paper"] {
+  --stc-bg: #f6f1e7;
+  --stc-surface: #efe8da;
+  --stc-surface-2: #e5dcc9;
+  --stc-border: #d5c8b0;
+  --stc-text: #3a3026;
+  --stc-muted: #7c6d5c;
+  --stc-accent: #a65d37;
+  --stc-danger: #b84239;
+  --stc-festival: #c45435;
+  --stc-anniversary: #9c4a6a;
+  --stc-todo: #457369;
+}
+#${ROOT_ID}[data-theme="paper"] .stc-shell {
+  box-shadow: 0 24px 60px rgba(42, 30, 18, 0.32);
+}
+#${ROOT_ID}[data-theme="paper"] .stc-title,
+#${ROOT_ID}[data-theme="paper"] .stc-month-center h2 {
+  font-family: Georgia, "Songti SC", "Noto Serif SC", serif;
+  letter-spacing: 0.04em;
+}
+#${ROOT_ID}[data-theme="paper"] .stc-input,
+#${ROOT_ID}[data-theme="paper"] .stc-select,
+#${ROOT_ID}[data-theme="paper"] .stc-textarea {
+  background: #fbf8f2;
+  color: #3a3026;
+}
+#${ROOT_ID}[data-theme="paper"] .stc-day {
+  border-radius: 6px;
+}
+
+/* 主题 3：夜空琉璃 (midnight) */
+#${ROOT_ID}[data-theme="midnight"] {
+  --stc-bg: #111520;
+  --stc-surface: rgba(148, 168, 214, 0.08);
+  --stc-surface-2: rgba(148, 168, 214, 0.15);
+  --stc-border: rgba(148, 168, 214, 0.22);
+  --stc-text: #e6ecf8;
+  --stc-muted: #8b9bb8;
+  --stc-accent: #6d92f7;
+  --stc-danger: #f06d75;
+  --stc-festival: #f2a365;
+  --stc-anniversary: #c77dff;
+  --stc-todo: #56cfe1;
+}
+#${ROOT_ID}[data-theme="midnight"] .stc-header {
+  background: linear-gradient(180deg, rgba(109, 146, 247, 0.14) 0%, rgba(17, 21, 32, 0) 100%);
+}
+#${ROOT_ID}[data-theme="midnight"] .stc-input,
+#${ROOT_ID}[data-theme="midnight"] .stc-select,
+#${ROOT_ID}[data-theme="midnight"] .stc-textarea {
+  background: #0b0e16;
+  color: #e6ecf8;
+}
+#${ROOT_ID}[data-theme="midnight"] .stc-day.is-today {
+  box-shadow: inset 0 0 0 1px rgba(109, 146, 247, 0.55);
+}
+
+/* 主题 4：青瓷水墨 (ink) */
+#${ROOT_ID}[data-theme="ink"] {
+  --stc-bg: #eef3f0;
+  --stc-surface: #e3ece7;
+  --stc-surface-2: #d6e3dc;
+  --stc-border: #bfd1c7;
+  --stc-text: #1f2e29;
+  --stc-muted: #5a7269;
+  --stc-accent: #3d7a6c;
+  --stc-danger: #b5443a;
+  --stc-festival: #b84b39;
+  --stc-anniversary: #7d5c8c;
+  --stc-todo: #3b6f8a;
+}
+#${ROOT_ID}[data-theme="ink"] .stc-title,
+#${ROOT_ID}[data-theme="ink"] .stc-month-center h2 {
+  font-family: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+  letter-spacing: 0.08em;
+}
+#${ROOT_ID}[data-theme="ink"] .stc-input,
+#${ROOT_ID}[data-theme="ink"] .stc-select,
+#${ROOT_ID}[data-theme="ink"] .stc-textarea {
+  background: #f6faf8;
+  color: #1f2e29;
+}
+#${ROOT_ID}[data-theme="ink"] .stc-day.is-selected {
+  background: #b84b39;
+  border-color: #b84b39;
+  border-radius: 6px;
+}
+
+/* 主题 5：落樱薄雾 (sakura) */
+#${ROOT_ID}[data-theme="sakura"] {
+  --stc-bg: #fdf5f7;
+  --stc-surface: #f7e9ed;
+  --stc-surface-2: #f0dce2;
+  --stc-border: #e5c6d0;
+  --stc-text: #462b34;
+  --stc-muted: #8f6876;
+  --stc-accent: #d46a8c;
+  --stc-danger: #cf4a5f;
+  --stc-festival: #e07a5f;
+  --stc-anniversary: #d46a8c;
+  --stc-todo: #6c8ebf;
+}
+#${ROOT_ID}[data-theme="sakura"] .stc-input,
+#${ROOT_ID}[data-theme="sakura"] .stc-select,
+#${ROOT_ID}[data-theme="sakura"] .stc-textarea {
+  background: #fffafb;
+  color: #462b34;
+}
+#${ROOT_ID}[data-theme="sakura"] .stc-day,
+#${ROOT_ID}[data-theme="sakura"] .stc-icon-btn {
+  border-radius: 12px;
+}
 `;
   doc.head.appendChild(style);
 }
@@ -3707,6 +3915,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     aiBusy: false,
     weatherModalOpen: false,
     previewOpen: false,
+    themeBarOpen: false,
     fetchedModels: [],
     fetchingModels: false,
     testingApi: false,
@@ -4348,8 +4557,24 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     `;
   }
 
+  const UI_THEMES = [
+    { id: 'smart', name: '跟随酒馆', swatch: 'linear-gradient(135deg,#4f566b,#c89b6d)' },
+    { id: 'paper', name: '手账纸韵', swatch: '#f6f1e7' },
+    { id: 'midnight', name: '夜空琉璃', swatch: '#111520' },
+    { id: 'ink', name: '青瓷水墨', swatch: '#3d7a6c' },
+    { id: 'sakura', name: '落樱薄雾', swatch: '#f4b6c8' },
+  ];
+
+  function applyThemeAttr(overrideTheme = null) {
+    const theme = overrideTheme || store.getGlobal().uiTheme || 'smart';
+    root.dataset.theme = theme;
+    root.setAttribute('data-theme', theme);
+    return theme;
+  }
+
   function render() {
     if (!ui.open) return;
+    const currentTheme = applyThemeAttr();
     const calState = store.getCurrentCalendar();
     const calendar = getActiveMonth();
     const selected = calendar.days.find(d => d.day === ui.selectedDay);
@@ -4440,6 +4665,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           </div>
           <div class="stc-header-actions">
             <button type="button" class="stc-icon-btn" data-action="today" title="回到本月">${uiIcon('today')}</button>
+            <button type="button" class="stc-icon-btn" data-action="toggle-theme-bar" title="切换外观主题">${uiIcon('palette')}</button>
             <button type="button" class="stc-icon-btn" data-action="open-preview" title="预览下一轮注入提示词">${uiIcon('eye')}</button>
             <button type="button" class="stc-icon-btn${ui.reloading ? ' is-spinning' : ''}" data-action="refresh-reload" title="刷新并检查热更新">${uiIcon('refresh')}</button>
             <button type="button" class="stc-icon-btn" data-action="open-ai" title="AI 构想与推演">${uiIcon('sparkles')}</button>
@@ -4447,6 +4673,16 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
             <button type="button" class="stc-icon-btn" data-action="close-panel" title="关闭">${uiIcon('close')}</button>
           </div>
         </header>
+        ${ui.themeBarOpen ? `
+          <div class="stc-theme-bar">
+            ${UI_THEMES.map(t => `
+              <button type="button" class="stc-theme-chip${currentTheme === t.id ? ' is-active' : ''}" data-action="select-theme" data-theme="${t.id}">
+                <span class="stc-theme-swatch" style="background:${t.swatch};"></span>
+                <span>${t.name}</span>
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
 
         <div class="stc-body">
           <div class="stc-month-bar">
@@ -4561,6 +4797,14 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       if (action === 'prev-month') { ui.monthOffset -= 1; ui.selectedDay = null; render(); return; }
       if (action === 'next-month') { ui.monthOffset += 1; ui.selectedDay = null; render(); return; }
       if (action === 'today') { ui.monthOffset = 0; ui.selectedDay = null; render(); return; }
+      if (action === 'toggle-theme-bar') { ui.themeBarOpen = !ui.themeBarOpen; render(); return; }
+      if (action === 'select-theme') {
+        const nextTheme = actionEl.dataset.theme || 'smart';
+        applyThemeAttr(nextTheme);
+        store.setUiTheme(nextTheme).catch(() => {});
+        render();
+        return;
+      }
       if (action === 'view-month') { ui.selectedDay = null; render(); return; }
 
       if (action === 'refresh-reload') {

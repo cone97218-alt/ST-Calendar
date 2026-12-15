@@ -560,6 +560,162 @@ function injectCalendarStyles() {
   color: var(--stc-muted);
   line-height: 1.45;
 }
+
+/* 浮动主题切换条 */
+.stc-theme-bar {
+  display: flex;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--stc-border);
+  background: var(--stc-surface);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.stc-theme-bar::-webkit-scrollbar {
+  display: none;
+}
+.stc-theme-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--stc-border);
+  background: var(--stc-bg);
+  color: var(--stc-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+.stc-theme-chip.is-active {
+  border-color: var(--stc-accent);
+  box-shadow: 0 0 0 1px var(--stc-accent);
+}
+.stc-theme-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  flex-shrink: 0;
+}
+
+/* 主题 2：手账纸韵 (paper) */
+#${ROOT_ID}[data-theme="paper"] {
+  --stc-bg: #f6f1e7;
+  --stc-surface: #efe8da;
+  --stc-surface-2: #e5dcc9;
+  --stc-border: #d5c8b0;
+  --stc-text: #3a3026;
+  --stc-muted: #7c6d5c;
+  --stc-accent: #a65d37;
+  --stc-danger: #b84239;
+  --stc-festival: #c45435;
+  --stc-anniversary: #9c4a6a;
+  --stc-todo: #457369;
+}
+#${ROOT_ID}[data-theme="paper"] .stc-shell {
+  box-shadow: 0 24px 60px rgba(42, 30, 18, 0.32);
+}
+#${ROOT_ID}[data-theme="paper"] .stc-title,
+#${ROOT_ID}[data-theme="paper"] .stc-month-center h2 {
+  font-family: Georgia, "Songti SC", "Noto Serif SC", serif;
+  letter-spacing: 0.04em;
+}
+#${ROOT_ID}[data-theme="paper"] .stc-input,
+#${ROOT_ID}[data-theme="paper"] .stc-select,
+#${ROOT_ID}[data-theme="paper"] .stc-textarea {
+  background: #fbf8f2;
+  color: #3a3026;
+}
+#${ROOT_ID}[data-theme="paper"] .stc-day {
+  border-radius: 6px;
+}
+
+/* 主题 3：夜空琉璃 (midnight) */
+#${ROOT_ID}[data-theme="midnight"] {
+  --stc-bg: #111520;
+  --stc-surface: rgba(148, 168, 214, 0.08);
+  --stc-surface-2: rgba(148, 168, 214, 0.15);
+  --stc-border: rgba(148, 168, 214, 0.22);
+  --stc-text: #e6ecf8;
+  --stc-muted: #8b9bb8;
+  --stc-accent: #6d92f7;
+  --stc-danger: #f06d75;
+  --stc-festival: #f2a365;
+  --stc-anniversary: #c77dff;
+  --stc-todo: #56cfe1;
+}
+#${ROOT_ID}[data-theme="midnight"] .stc-header {
+  background: linear-gradient(180deg, rgba(109, 146, 247, 0.14) 0%, rgba(17, 21, 32, 0) 100%);
+}
+#${ROOT_ID}[data-theme="midnight"] .stc-input,
+#${ROOT_ID}[data-theme="midnight"] .stc-select,
+#${ROOT_ID}[data-theme="midnight"] .stc-textarea {
+  background: #0b0e16;
+  color: #e6ecf8;
+}
+#${ROOT_ID}[data-theme="midnight"] .stc-day.is-today {
+  box-shadow: inset 0 0 0 1px rgba(109, 146, 247, 0.55);
+}
+
+/* 主题 4：青瓷水墨 (ink) */
+#${ROOT_ID}[data-theme="ink"] {
+  --stc-bg: #eef3f0;
+  --stc-surface: #e3ece7;
+  --stc-surface-2: #d6e3dc;
+  --stc-border: #bfd1c7;
+  --stc-text: #1f2e29;
+  --stc-muted: #5a7269;
+  --stc-accent: #3d7a6c;
+  --stc-danger: #b5443a;
+  --stc-festival: #b84b39;
+  --stc-anniversary: #7d5c8c;
+  --stc-todo: #3b6f8a;
+}
+#${ROOT_ID}[data-theme="ink"] .stc-title,
+#${ROOT_ID}[data-theme="ink"] .stc-month-center h2 {
+  font-family: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+  letter-spacing: 0.08em;
+}
+#${ROOT_ID}[data-theme="ink"] .stc-input,
+#${ROOT_ID}[data-theme="ink"] .stc-select,
+#${ROOT_ID}[data-theme="ink"] .stc-textarea {
+  background: #f6faf8;
+  color: #1f2e29;
+}
+#${ROOT_ID}[data-theme="ink"] .stc-day.is-selected {
+  background: #b84b39;
+  border-color: #b84b39;
+  border-radius: 6px;
+}
+
+/* 主题 5：落樱薄雾 (sakura) */
+#${ROOT_ID}[data-theme="sakura"] {
+  --stc-bg: #fdf5f7;
+  --stc-surface: #f7e9ed;
+  --stc-surface-2: #f0dce2;
+  --stc-border: #e5c6d0;
+  --stc-text: #462b34;
+  --stc-muted: #8f6876;
+  --stc-accent: #d46a8c;
+  --stc-danger: #cf4a5f;
+  --stc-festival: #e07a5f;
+  --stc-anniversary: #d46a8c;
+  --stc-todo: #6c8ebf;
+}
+#${ROOT_ID}[data-theme="sakura"] .stc-input,
+#${ROOT_ID}[data-theme="sakura"] .stc-select,
+#${ROOT_ID}[data-theme="sakura"] .stc-textarea {
+  background: #fffafb;
+  color: #462b34;
+}
+#${ROOT_ID}[data-theme="sakura"] .stc-day,
+#${ROOT_ID}[data-theme="sakura"] .stc-icon-btn {
+  border-radius: 12px;
+}
 `;
   doc.head.appendChild(style);
 }

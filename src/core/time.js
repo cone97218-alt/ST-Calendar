@@ -53,7 +53,12 @@ function parseAncientClock(raw) {
   return null;
 }
 
-function parseBbsTime(raw, { allowAncient = false } = {}) {
+function looksLikeDateText(text) {
+  if (!text || typeof text !== 'string') return false;
+  return /(?:\d{2,4}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}日?)?)|(?:\d{1,2}\s*月\s*\d{1,2}\s*[日号])|(?:[一二三四五六七八九十冬腊正元]{1,3}月\s*[初十廿卅一二三四五六七八九]{1,3})|(?:第\s*\d+\s*天)|(?:[甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]年)/u.test(text);
+}
+
+function parseBbsTime(raw, { allowAncient = true, allowDateOnly = true } = {}) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   let text = raw.trim();
   let weekday = '';
@@ -77,11 +82,19 @@ function parseBbsTime(raw, { allowAncient = false } = {}) {
       const datePart = text.replace(ancient.token, '').replace(/[·•\s]+$/u, '').replace(/\s+/g, ' ').trim();
       return {
         source: 'story',
-        date: known(datePart || text),
-        weekday: known(weekday || ancient.token),
+        date: known(datePart || ''),
+        weekday: known(weekday || ''),
         time: ancient.time,
       };
     }
+  }
+  if (allowDateOnly && looksLikeDateText(text)) {
+    return {
+      source: 'story',
+      date: known(text),
+      weekday: known(weekday),
+      time: '',
+    };
   }
   return null;
 }
@@ -91,17 +104,32 @@ function parseTopFormatTime(body) {
   const bars = [...body.matchAll(/✧([^✧\r\n]+?[|｜][^✧\r\n]+?)✧/gu)];
   for (let i = bars.length - 1; i >= 0; i--) {
     const timeField = bars[i][1].split(/[|｜]/)[0]?.trim();
-    const parsed = parseBbsTime(timeField, { allowAncient: true });
-    if (parsed) return parsed;
+    const parsed = parseBbsTime(timeField, { allowAncient: true, allowDateOnly: true });
+    if (parsed) return { ...parsed, sourceLabel: '剧情顶栏' };
+  }
+  return null;
+}
+
+function parseStoryBodyTime(body) {
+  if (typeof body !== 'string' || !body.trim()) return null;
+  const labeled = [...body.matchAll(/(?:【|\(|\[|`|\b)(?:时间|日期|剧情时间|当前时间|Time|Date)\s*[:：=＝]\s*([^】\)\]`\r\n]{2,48})(?:】|\)|\]|`|$|\r|\n)/giu)];
+  for (let i = labeled.length - 1; i >= 0; i--) {
+    const parsed = parseBbsTime(labeled[i][1].trim(), { allowAncient: true, allowDateOnly: true });
+    if (parsed) return { ...parsed, sourceLabel: '剧情正文' };
+  }
+  const fullDate = [...body.matchAll(/((?:1\d{3}|2\d{3})\s*[年\-/.]\s*\d{1,2}\s*[月\-/.]\s*\d{1,2}\s*日?(?:\s*(?:星期[一二三四五六日天]|周[一二三四五六日天]))?(?:\s*(?:上午|下午|中午|凌晨|清晨|早晨|早上|晚上|夜间)?\s*\d{1,2}\s*[:：]\s*\d{2})?)/gu)];
+  if (fullDate.length) {
+    const parsed = parseBbsTime(fullDate[fullDate.length - 1][1].trim(), { allowAncient: true, allowDateOnly: true });
+    if (parsed) return { ...parsed, sourceLabel: '剧情正文' };
   }
   return null;
 }
 
 function readLeafClock(leaf) {
   if (!leaf || typeof leaf !== 'object') return null;
-  for (const candidate of [leaf.timeEnd, leaf.delta?.time, leaf.timeStart, leaf.timeLabel]) {
-    const parsed = parseBbsTime(candidate);
-    if (parsed) return parsed;
+  for (const candidate of [leaf.timeEnd, leaf.delta?.time, leaf.timeStart, leaf.timeLabel, leaf.time, leaf.date]) {
+    const parsed = parseBbsTime(candidate, { allowAncient: true, allowDateOnly: true });
+    if (parsed) return { ...parsed, sourceLabel: '柏宝书' };
   }
   return null;
 }
@@ -114,9 +142,19 @@ function readBaiBaiBookClock(messages = []) {
   const api = (typeof host !== 'undefined' && host?.STBaiBaiBook) || globalThis.STBaiBaiBook || (typeof window !== 'undefined' ? window.STBaiBaiBook : null);
   if (api) {
     try {
-      const stateTime = api.getVar?.('state.time') || api.getSnapshot?.()?.state?.time;
-      const parsedState = parseBbsTime(stateTime);
-      if (parsedState) return parsedState;
+      const snap = api.getSnapshot?.();
+      const candidates = [
+        api.getVar?.('state.time'),
+        api.getVar?.('state.date'),
+        snap?.state?.time,
+        snap?.state?.date,
+        snap?.time,
+        snap?.date,
+      ];
+      for (const c of candidates) {
+        const parsedState = parseBbsTime(c, { allowAncient: true, allowDateOnly: true });
+        if (parsedState) return { ...parsedState, sourceLabel: '柏宝书' };
+      }
     } catch {}
     try {
       const history = api.getInjectedHistory?.() || api.getHistory?.();
@@ -150,20 +188,27 @@ export function latestAiFloor(messages, beforeIndex = messages.length) {
 }
 
 export function readPhoneTime(messages, now = new Date()) {
-  // 结束戳代表最新AI楼结束时的剧情时间，不拿更旧楼层补当前时间。
   const floor = latestAiFloor(messages);
   const body = floor?.message.mes || '';
   const tags = [...body.matchAll(stamp)].map(stampFields);
   const current = tags.filter(tag => tag.kind === 'end').at(-1) || tags.at(-1);
-  if (current?.time) return { source: 'story', date: current.date, weekday: current.weekday, time: current.time };
-  if (!tags.length && floor) {
+  if (current && (current.time || current.date)) {
+    return { source: 'story', sourceLabel: '剧情戳', date: current.date, weekday: current.weekday, time: current.time || '' };
+  }
+  if (floor) {
     const topFormatClock = parseTopFormatTime(body);
     if (topFormatClock) return topFormatClock;
-    const bbsClock = readBaiBaiBookClock(messages);
-    if (bbsClock) return bbsClock;
+  }
+  const bbsClock = readBaiBaiBookClock(messages);
+  if (bbsClock) return bbsClock;
+  if (floor) {
+    const bodyClock = parseStoryBodyTime(body);
+    if (bodyClock) return bodyClock;
   }
   return {
-    source: 'real', date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+    source: 'real',
+    sourceLabel: '现实兜底',
+    date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
     weekday: now.toLocaleDateString('zh-CN', { weekday: 'long' }),
     time: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
   };

@@ -45,7 +45,7 @@ function createPromptInjector({ store, calendarReader }) {
       position,
       positionLabel: position === 0 ? '主提示词后' : `聊天内 @ Depth ${depth}`,
       storyTime: [timeInfo?.date, timeInfo?.weekday, timeInfo?.time].filter(Boolean).join(' '),
-      timeSource: timeInfo?.source === 'story' ? '剧情时间' : '现实时间',
+      timeSource: timeInfo?.sourceLabel || (timeInfo?.source === 'story' ? '剧情时间' : '现实兜底'),
       sections: [
         { key: 'calendar', title: '日历线索', enabled: Boolean(cfg.injectCalendar), text: calText },
         { key: 'workday', title: '作息与节假日', enabled: Boolean(cfg.injectWorkday), text: workdayText },

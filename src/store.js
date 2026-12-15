@@ -49,6 +49,7 @@ async function idbSet(key, val) {
 
 function defaultGlobalState() {
   return {
+    uiTheme: 'smart',
     customPresets: [],
     aiConfig: {
       // '__auto__' 自动优先柏宝书/柏宝绘渠道；'__custom__' 独立副 API；'__main__' 跟随主接口；或具体渠道 key
@@ -109,6 +110,7 @@ function createCalendarStore() {
     if (saved && typeof saved === 'object') {
       const def = defaultGlobalState();
       globalState = {
+        uiTheme: String(saved.uiTheme || 'smart'),
         customPresets: Array.isArray(saved.customPresets) ? saved.customPresets : [],
         aiConfig: {
           ...def.aiConfig,
@@ -185,6 +187,10 @@ function createCalendarStore() {
       if (key !== currentCharKey) {
         await loadForCurrentChar(true);
       }
+    },
+    async setUiTheme(theme) {
+      globalState.uiTheme = String(theme || 'smart');
+      await saveGlobal();
     },
     async updateAiConfig(patch) {
       globalState.aiConfig = {
