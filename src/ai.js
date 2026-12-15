@@ -10,12 +10,16 @@ const PROMPT_FESTIVAL_CONCEIVE = `[节日构想助手]
 - 输出要求: 只输出合法的 JSON 格式，不要输出任何其他多余文本。
 - JSON 格式: {"festivals":[{"name":"节日名称","type":"festival或anniversary","month":数字月份,"day":数字日期,"days":持续天数,"note":"节日习俗或纪念由来"}]}`;
 
-const PROMPT_SCHEDULE_DEDUCE = `[日程推演助手]
-- 功能: 推演角色与用户接下来几天的日常日程活动安排。
-- 合理推演: 根据角色性格、双方关系、近期对话与当前剧情时间，推演接下来几天合理的日程活动安排。
-- 事项分类: 结合角色职业、生活习惯及当前剧情节奏进行合理安排，涵盖约会、重要提醒、公会任务或工作事务。每个事项包含标题、月份、日期、时间点或时段、地点及备注；日期请根据当前剧情时间合理往后推演。
+const PROMPT_SCHEDULE_DEDUCE = `[多日剧情统筹推演助手]
+- 功能: 根据世界观、角色设定、近期剧情与用户的自由推演要求，一次性统筹推演未来 N 天（如 7 天或 14 天）的每日天气与关键事件/日程/播报。
+- 核心原则:
+  - 统筹规划: 结合用户要求，每天可包含 1 条当天天气（weathers），以及 0~3 条当天事件（events，如早间日程、日间大事件、晚间播报/物价/情报等）。
+  - 留白自然: 如果某天没有大事件，不要强行编造，保持节奏张弛有度。
+  - 时段标注（不拦截）: 每条事件可用 time 标注建议发生时段（如 "早间"、"日间"、"晚间"、"全天"），当天都会提供给模型参考，避免剧情跳时间导致漏触发。
+  - 天气 type 枚举: sunny, partly_cloudy, cloudy, overcast, light_rain, moderate_rain, heavy_rain, thunderstorm, light_snow, heavy_snow, sunny_hot, foggy。
+  - 可在事件 note 或天气 prompt 中自然使用 {{random:选项A,选项B}} 随机宏。
 - 输出要求: 只输出合法的 JSON 格式，不要输出任何其他多余文本。
-- JSON 格式: {"schedules":[{"title":"日程事项名称","month":数字月份,"day":数字日期,"days":1,"time":"如 上午 10:00 / 晚上","location":"地点或空","note":"事项简短说明"}]}`;
+- JSON 格式: {"weathers":[{"month":数字月份,"day":数字日期,"type":"cloudy","cn":"阴天","temp":16,"extreme":false,"prompt":"30~60字当日天气环境描写"}],"events":[{"title":"事件/日程/播报名称","type":"todo或festival或anniversary","month":数字月份,"day":数字日期,"days":1,"time":"如 早间 / 日间·大事件 / 晚间 / 全天","location":"地点或空","note":"具体内容、影响或物价/线索说明"}]}`;
 
 const PROMPT_WORKDAY_DEDUCE = `[角色作息推演助手]
 - 功能: 根据角色卡设定、职业身份、世界观与近期剧情，推演符合角色生活节奏的工作日/休息日与24小时分时段作息提示词。
@@ -402,7 +406,7 @@ function createCalendarAiService({ store }) {
         selected: true,
       }));
     },
-    async deduceSchedules({ days = 3, focus = '全部' } = {}) {
+    async deduceSchedules({ days = 7, focus = '' } = {}) {
       const calState = store.getCurrentCalendar();
       const desc = calState.descriptor || defaultGregorianCalendar();
       const maxMonths = desc.months?.length || 12;
@@ -410,6 +414,8 @@ function createCalendarAiService({ store }) {
       const timeInfo = readPhoneTime(msgs);
       const now = new Date();
       const currentDateStr = timeInfo?.date || `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`;
+      const locInfo = resolveStoryLocation(msgs);
+      const loc = locInfo.location || calState.weatherConfig?.defaultCity || '未指定';
 
       const storyCtx = gatherStoryContext();
       const userParts = [
@@ -417,7 +423,10 @@ function createCalendarAiService({ store }) {
         storyCtx.bbsHistory ? `【柏宝书剧情记忆】\n${storyCtx.bbsHistory}` : '',
         storyCtx.recentFloors ? `【近期剧情】\n${storyCtx.recentFloors}` : '',
         `【当前剧情时间】${currentDateStr}${timeInfo?.time ? ` ${timeInfo.time}` : ''}`,
-        `【推演要求】推演接下来 ${Math.max(1, Math.min(14, Number(days) || 3))} 天的日程，重点偏好：${focus || '全部'}。只返回 JSON。`,
+        `【当前地点】${loc}`,
+        `【推演天数】未来 ${Math.max(1, Math.min(14, Number(days) || 7))} 天`,
+        focus ? `【用户推演要求】${focus}` : '【用户推演要求】推演未来每天的天气、日程与可能的大事件（无大事件的天可留空）。',
+        '请一次性返回统筹推演 JSON（包含 weathers 与 events）。',
       ].filter(Boolean).join('\n\n');
 
       const customSys = String(store.getGlobal().aiConfig?.prompts?.schedule || '').trim();
@@ -426,11 +435,16 @@ function createCalendarAiService({ store }) {
         { role: 'user', content: userParts },
       ]);
       const parsed = parseAiJsonObject(reply);
-      const schedules = Array.isArray(parsed?.schedules) ? parsed.schedules : [];
-      return schedules.map((item, idx) => ({
-        id: `ai:schedule:${Date.now().toString(36)}:${idx}`,
-        title: String(item.title || '行程安排').trim(),
-        type: 'todo',
+      const validTypes = new Set(['sunny', 'partly_cloudy', 'cloudy', 'overcast', 'light_rain', 'moderate_rain', 'heavy_rain', 'thunderstorm', 'light_snow', 'heavy_snow', 'sunny_hot', 'foggy']);
+      const rawEvents = Array.isArray(parsed?.events)
+        ? parsed.events
+        : (Array.isArray(parsed?.schedules) ? parsed.schedules : []);
+      const rawWeathers = Array.isArray(parsed?.weathers) ? parsed.weathers : [];
+
+      const events = rawEvents.map((item, idx) => ({
+        id: `ai:plan:ev:${Date.now().toString(36)}:${idx}`,
+        title: String(item.title || item.name || '事件安排').trim(),
+        type: ['festival', 'anniversary', 'todo'].includes(item.type) ? item.type : 'todo',
         month: Math.min(maxMonths, Math.max(1, Number(item.month) || 1)),
         day: Math.min(31, Math.max(1, Number(item.day) || 1)),
         time: String(item.time || '').trim(),
@@ -439,6 +453,20 @@ function createCalendarAiService({ store }) {
         days: Math.max(1, Number(item.days) || 1),
         selected: true,
       }));
+
+      const weathers = rawWeathers.map((w, idx) => ({
+        id: `ai:plan:we:${Date.now().toString(36)}:${idx}`,
+        month: Math.min(maxMonths, Math.max(1, Number(w.month) || 1)),
+        day: Math.min(31, Math.max(1, Number(w.day) || 1)),
+        type: validTypes.has(String(w.type)) ? String(w.type) : 'cloudy',
+        cn: String(w.cn || '多云').trim().slice(0, 12),
+        temp: Number.isFinite(Number(w.temp)) ? Math.round(Number(w.temp)) : 20,
+        extreme: Boolean(w.extreme),
+        customPrompt: String(w.prompt || '').trim(),
+        selected: true,
+      }));
+
+      return { events, weathers };
     },
     async deduceWorkday({ note = '' } = {}) {
       const storyCtx = gatherStoryContext();

@@ -258,6 +258,14 @@ function createCalendarStore() {
       currentCal.weatherConfig = { ...currentCal.weatherConfig, weatherOverrides: overrides };
       await saveCurrentChar();
     },
+    async lockWeatherBatch(entries) {
+      const overrides = { ...(currentCal.weatherConfig.weatherOverrides || {}) };
+      for (const [dateKey, lockObj] of entries) {
+        overrides[dateKey] = lockObj;
+      }
+      currentCal.weatherConfig = { ...currentCal.weatherConfig, weatherOverrides: overrides };
+      await saveCurrentChar();
+    },
     async unlockWeather(dateKey) {
       const overrides = { ...(currentCal.weatherConfig.weatherOverrides || {}) };
       delete overrides[dateKey];

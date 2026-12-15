@@ -29,12 +29,13 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     aiPromptKey: 'festival', // 'festival' | 'schedule' | 'workday' | 'weather'
     aiSetting: '',
     aiCount: 3,
-    aiDays: 3,
-    aiFocus: '全部',
+    aiDays: 7,
+    aiFocus: '',
     aiWorkdayNote: '',
     aiWeatherMood: '',
     aiFestivals: [],
     aiSchedules: [],
+    aiPlanWeathers: [],
     aiWorkdayResult: null,
     aiWeatherResult: null,
     aiBusy: false,
@@ -487,6 +488,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         ` : ''}
       `;
     } else if (tab === 'schedules') {
+      const hasResults = ui.aiSchedules.length > 0 || ui.aiPlanWeathers.length > 0;
       bodyHtml = `
         <div class="stc-row-flex" style="margin-bottom:8px;">
           <span class="stc-hint">渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong></span>
@@ -494,33 +496,47 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         </div>
         <div class="stc-row">
           <div>
-            <label class="stc-label" for="stc-ai-days">天数</label>
+            <label class="stc-label" for="stc-ai-days">推演天数（1-14天）</label>
             <input id="stc-ai-days" class="stc-input" type="number" min="1" max="14" inputmode="numeric" value="${ui.aiDays}">
           </div>
-          <div>
-            <label class="stc-label" for="stc-ai-focus">偏好</label>
-            <select id="stc-ai-focus" class="stc-select">
-              ${['全部', '日常', '约会', '工作', '冒险'].map(f => `<option value="${f}" ${ui.aiFocus === f ? 'selected' : ''}>${f}</option>`).join('')}
-            </select>
-          </div>
         </div>
-        <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-schedules" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '推演'}</button>
-        ${ui.aiSchedules.length ? `
+        <label class="stc-label" for="stc-ai-focus">自由推演要求（不限题材，一次统筹天气 + 日程/大事件/播报）</label>
+        <textarea id="stc-ai-focus" class="stc-textarea" rows="3" placeholder="例：推演每天天气、白天随机大事件（无事留空），每晚附一条物资/黑市物价波动提示">${escapeHtml(ui.aiFocus)}</textarea>
+        <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-schedules" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '开始多日统筹推演'}</button>
+        ${hasResults ? `
           <div style="margin-top:10px;">
-            ${ui.aiSchedules.map((item, idx) => `
-              <div class="stc-ai-item">
-                <input type="checkbox" class="stc-switch" data-ai-schedule-idx="${idx}" ${item.selected ? 'checked' : ''}>
-                <div class="stc-ai-item-info">
-                  <div class="stc-row-flex">
-                    <strong>${escapeHtml(item.title)}</strong>
-                    <span class="stc-tag">${escapeHtml(item.time || '待办')}</span>
+            ${ui.aiPlanWeathers.length ? `
+              <div class="stc-hint" style="font-weight:600; margin-bottom:4px;">每日天气（${ui.aiPlanWeathers.length} 天）</div>
+              ${ui.aiPlanWeathers.map((w, idx) => `
+                <div class="stc-ai-item">
+                  <input type="checkbox" class="stc-switch" data-ai-plan-weather-idx="${idx}" ${w.selected ? 'checked' : ''}>
+                  <div class="stc-ai-item-info">
+                    <div class="stc-row-flex">
+                      <strong style="display:inline-flex; align-items:center; gap:5px;">${weatherSvgIcon(w.type)} ${w.month}月${w.day}日 · ${escapeHtml(w.cn)} ${w.temp}°C</strong>
+                      ${w.extreme ? '<span class="stc-tag" style="color:var(--stc-danger);">极端</span>' : ''}
+                    </div>
+                    ${w.customPrompt ? `<p>${escapeHtml(w.customPrompt)}</p>` : ''}
                   </div>
-                  <div class="stc-hint">${item.month}月${item.day}日${item.location ? ` · ${escapeHtml(item.location)}` : ''}</div>
-                  ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ''}
                 </div>
-              </div>
-            `).join('')}
-            <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-schedules">加入日历</button>
+              `).join('')}
+            ` : ''}
+            ${ui.aiSchedules.length ? `
+              <div class="stc-hint" style="font-weight:600; margin:10px 0 4px;">每日事件与播报（${ui.aiSchedules.length} 条）</div>
+              ${ui.aiSchedules.map((item, idx) => `
+                <div class="stc-ai-item">
+                  <input type="checkbox" class="stc-switch" data-ai-schedule-idx="${idx}" ${item.selected ? 'checked' : ''}>
+                  <div class="stc-ai-item-info">
+                    <div class="stc-row-flex">
+                      <strong>${escapeHtml(item.title)}</strong>
+                      <span class="stc-tag">${escapeHtml(item.time || '全天')}</span>
+                    </div>
+                    <div class="stc-hint">${item.month}月${item.day}日${item.location ? ` · ${escapeHtml(item.location)}` : ''}</div>
+                    ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ''}
+                  </div>
+                </div>
+              `).join('')}
+            ` : ''}
+            <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-schedules">一键应用勾选项（天气 + 事件）</button>
           </div>
         ` : ''}
       `;
@@ -579,7 +595,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         <label class="stc-label" for="stc-prompt-select">选择要编辑的提示词</label>
         <select id="stc-prompt-select" class="stc-select">
           <option value="festival" ${pKey === 'festival' ? 'selected' : ''}>节日构想提示词</option>
-          <option value="schedule" ${pKey === 'schedule' ? 'selected' : ''}>日程推演提示词</option>
+          <option value="schedule" ${pKey === 'schedule' ? 'selected' : ''}>多日统筹推演提示词</option>
           <option value="workday" ${pKey === 'workday' ? 'selected' : ''}>作息推演提示词</option>
           <option value="weather" ${pKey === 'weather' ? 'selected' : ''}>天气推演提示词</option>
         </select>
@@ -600,7 +616,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           <div class="stc-submodal-head">
             <div class="stc-tabs">
               <button type="button" class="stc-tab${tab === 'festivals' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="festivals">节日</button>
-              <button type="button" class="stc-tab${tab === 'schedules' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="schedules">日程</button>
+              <button type="button" class="stc-tab${tab === 'schedules' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="schedules">统筹</button>
               <button type="button" class="stc-tab${tab === 'workday' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="workday">作息</button>
               <button type="button" class="stc-tab${tab === 'weather' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="weather">天气</button>
               <button type="button" class="stc-tab${tab === 'prompts' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="prompts">提示词</button>
@@ -1312,13 +1328,17 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         return;
       }
       if (action === 'run-ai-schedules') {
-        ui.aiDays = Number(root.querySelector('#stc-ai-days')?.value) || 3;
-        ui.aiFocus = root.querySelector('#stc-ai-focus')?.value || '全部';
+        ui.aiDays = Number(root.querySelector('#stc-ai-days')?.value) || 7;
+        ui.aiFocus = root.querySelector('#stc-ai-focus')?.value?.trim() || '';
         ui.aiBusy = true;
         render();
         try {
-          ui.aiSchedules = await aiService.deduceSchedules({ days: ui.aiDays, focus: ui.aiFocus });
-          if (!ui.aiSchedules.length) notify('warning', 'AI 未返回有效 JSON');
+          const res = await aiService.deduceSchedules({ days: ui.aiDays, focus: ui.aiFocus });
+          ui.aiSchedules = res.events || [];
+          ui.aiPlanWeathers = res.weathers || [];
+          if (!ui.aiSchedules.length && !ui.aiPlanWeathers.length) {
+            notify('warning', 'AI 未返回有效统筹 JSON');
+          }
         } finally {
           ui.aiBusy = false;
           render();
@@ -1326,15 +1346,42 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         return;
       }
       if (action === 'apply-ai-schedules') {
-        const picked = ui.aiSchedules.filter(s => s.selected);
-        for (const s of picked) {
-          const noteParts = [s.time, s.location, s.note].filter(Boolean);
-          await store.saveEvent({ name: s.title, type: 'todo', month: s.month, day: s.day, days: s.days || 1, note: noteParts.join(' · ') });
+        const pickedEvents = ui.aiSchedules.filter(s => s.selected);
+        const pickedWeathers = ui.aiPlanWeathers.filter(w => w.selected);
+        const cal = getActiveMonth();
+        const year = cal?.year || new Date().getFullYear();
+
+        if (pickedWeathers.length) {
+          const entries = pickedWeathers.map(w => {
+            const dateKey = `${year}-${String(w.month).padStart(2, '0')}-${String(w.day).padStart(2, '0')}`;
+            return [dateKey, {
+              type: w.type,
+              cn: w.cn,
+              temp: w.temp,
+              extreme: w.extreme,
+              customPrompt: w.customPrompt,
+            }];
+          });
+          await store.lockWeatherBatch(entries);
+        }
+
+        for (const s of pickedEvents) {
+          const timeTag = s.time ? `[${s.time}]` : '';
+          const noteParts = [timeTag, s.location, s.note].filter(Boolean);
+          await store.saveEvent({
+            name: s.title,
+            type: s.type || 'todo',
+            month: s.month,
+            day: s.day,
+            days: s.days || 1,
+            note: noteParts.join(' '),
+          });
         }
         injector.syncPrompts();
         ui.aiSchedules = [];
+        ui.aiPlanWeathers = [];
         ui.aiOpen = false;
-        notify('success', `已加入 ${picked.length} 项`);
+        notify('success', `已应用 ${pickedWeathers.length} 天天气与 ${pickedEvents.length} 条事件`);
         render();
         return;
       }
@@ -1404,6 +1451,11 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     const sIdx = e.target.getAttribute('data-ai-schedule-idx');
     if (sIdx != null && ui.aiSchedules[Number(sIdx)]) {
       ui.aiSchedules[Number(sIdx)].selected = Boolean(e.target.checked);
+      return;
+    }
+    const wIdx = e.target.getAttribute('data-ai-plan-weather-idx');
+    if (wIdx != null && ui.aiPlanWeathers[Number(wIdx)]) {
+      ui.aiPlanWeathers[Number(wIdx)].selected = Boolean(e.target.checked);
       return;
     }
     if (e.target.id === 'stc-ai-channel') {
