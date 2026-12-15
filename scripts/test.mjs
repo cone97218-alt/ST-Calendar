@@ -360,6 +360,10 @@ async function runTests() {
   assert.equal(survMonth.weather?.location, '避难所', '四段顶栏应识别地点避难所');
   assert.ok(survPreview.storyTime.includes('新手期第一天'), '预览应显示新手期第一天');
 
+  // 5.12 测试全球 204 国离线节假日库已打包生效
+  assert.ok(bundleCode.includes('WORLD_HOLIDAYS_COMPACT'), '打包产物应内置全球 204 国离线节日库');
+  assert.ok(bundleCode.includes('"FR":') && bundleCode.includes('"KR":') && bundleCode.includes('"BR":') && bundleCode.includes('"SE":'), '应包含法/韩/巴/瑞等全球各国离线数据');
+
   // 6. 模拟热重载（再次执行 bundle），验证旧实例幂等清理不重复注入入口
   vm.runInContext(bundleCode, ctx);
   await new Promise(r => setTimeout(r, 60));

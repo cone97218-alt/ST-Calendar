@@ -15,6 +15,7 @@ const MODULE_ORDER = [
   'src/core/macros.js',
   'src/core/weather.js',
   'src/core/calendar-engine.js',
+  'src/core/world-holidays-data.js',
   'src/core/calendar-presets.js',
   'src/core/calendar.js',
   'src/store.js',

@@ -440,20 +440,60 @@ export function findCountryInfo(countryCode) {
   return ALL_NAGER_COUNTRIES.find(c => c.code === alias) || { code: alias, name: alias, en: alias, era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] };
 }
 
+function getOfflineWorldHolidays(countryCode) {
+  const code = String(countryCode || '').toUpperCase();
+  const raw = (typeof WORLD_HOLIDAYS_COMPACT !== 'undefined' && WORLD_HOLIDAYS_COMPACT?.[code]) || [];
+  return raw.map((tuple, idx) => ({
+    id: `world:${code.toLowerCase()}-${tuple[0]}-${tuple[1]}-${idx}`,
+    name: String(tuple[2] || '').trim(),
+    type: 'festival',
+    month: Number(tuple[0]) || 1,
+    day: Number(tuple[1]) || 1,
+    days: 1,
+    note: tuple[3] ? String(tuple[3]).trim() : '',
+  })).filter(it => it.name);
+}
+
+function mergeHolidayLists(primaryList = [], secondaryList = []) {
+  const merged = [...primaryList];
+  const seenKey = new Set(merged.map(it => `${it.month}-${it.day}|${it.name.toLowerCase()}`));
+  const seenDate = new Set(merged.map(it => `${it.month}-${it.day}`));
+  for (const item of secondaryList) {
+    const key = `${item.month}-${item.day}|${item.name.toLowerCase()}`;
+    if (seenKey.has(key)) continue;
+    // 若精选民俗库在同日已有中文名节日，跳过重复的纯外语法定假名
+    if (primaryList.length > 0 && seenDate.has(`${item.month}-${item.day}`)) continue;
+    seenKey.add(key);
+    seenDate.add(`${item.month}-${item.day}`);
+    merged.push(item);
+  }
+  return merged;
+}
+
 export function getCountryPreset(countryCode) {
   const info = findCountryInfo(countryCode);
+  const localFolk = BUILTIN_COUNTRY_HOLIDAYS[info.code] || [];
+  const offlineWorld = getOfflineWorldHolidays(info.code);
+  const items = mergeHolidayLists(localFolk, offlineWorld);
   return {
     ...info,
-    items: BUILTIN_COUNTRY_HOLIDAYS[info.code] || BUILTIN_COUNTRY_HOLIDAYS.CN || [],
+    items: items.length ? items : (BUILTIN_COUNTRY_HOLIDAYS.CN || []),
   };
 }
 
 export async function fetchNagerHolidays(countryCode, year = new Date().getFullYear()) {
   const code = String(countryCode || 'CN').toUpperCase();
-  const localBuiltin = BUILTIN_COUNTRY_HOLIDAYS[code] || [];
+  const localFolk = BUILTIN_COUNTRY_HOLIDAYS[code] || [];
   if (code.startsWith('CUSTOM_')) {
-    return localBuiltin;
+    return localFolk;
   }
+  const offlineWorld = getOfflineWorldHolidays(code);
+  const offlineMerged = mergeHolidayLists(localFolk, offlineWorld);
+  // 已有完整离线全球 204 国数据时直接 0 延迟返回，不阻塞手机端网络
+  if (offlineMerged.length) {
+    return offlineMerged;
+  }
+
   let remoteList = [];
   try {
     const res = await hostFetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/${code}`);
@@ -479,21 +519,8 @@ export async function fetchNagerHolidays(countryCode, year = new Date().getFullY
       }
     }
   } catch {
-    // 离线时自动使用本地丰富预设
+    // 离线降级
   }
-
-  // 将本地丰富的民俗/文化节日与 Nager.Date 法定假日合并去重，多多益善
-  const merged = [...localBuiltin];
-  const seen = new Set(merged.map(it => `${it.month}-${it.day}|${it.name.toLowerCase()}`));
-  const seenDate = new Set(merged.map(it => `${it.month}-${it.day}`));
-  for (const r of remoteList) {
-    const key = `${r.month}-${r.day}|${r.name.toLowerCase()}`;
-    if (seen.has(key)) continue;
-    // 若本地同日已有中文名节日，跳过重复的纯英文法定假名
-    if (localBuiltin.length > 0 && seenDate.has(`${r.month}-${r.day}`)) continue;
-    seen.add(key);
-    seenDate.add(`${r.month}-${r.day}`);
-    merged.push(r);
-  }
-  return merged.length ? merged : (BUILTIN_COUNTRY_HOLIDAYS.CN || []);
+  const finalMerged = mergeHolidayLists(localFolk, remoteList);
+  return finalMerged.length ? finalMerged : (BUILTIN_COUNTRY_HOLIDAYS.CN || []);
 }
