@@ -288,6 +288,10 @@ async function runTests() {
   root.dispatch('click', fakeClick('switch-ai-tab', { tab: 'weather' }));
   await new Promise(r => setTimeout(r, 15));
   assert.ok(root.innerHTML.includes('run-ai-weather'), 'AI 弹窗应支持天气推演');
+  root.dispatch('click', fakeClick('switch-ai-tab', { tab: 'calendar' }));
+  await new Promise(r => setTimeout(r, 15));
+  assert.ok(root.innerHTML.includes('run-ai-calendar'), 'AI 弹窗应支持自定义历法推演');
+  assert.ok(!root.innerHTML.includes('maxlength='), '表单不应存在 maxlength 字数截断限制');
 
   // 5.5 测试运行 AI 节日构想（通过柏宝书副 API 渠道）
   root.dispatch('click', fakeClick('switch-ai-tab', { tab: 'festivals' }));

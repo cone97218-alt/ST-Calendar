@@ -67,6 +67,7 @@ function defaultGlobalState() {
         schedule: '',
         workday: '',
         weather: '',
+        calendar: '',
       },
       context: {
         includeWorldInfo: true,
@@ -233,12 +234,12 @@ function createCalendarStore() {
       const id = event.id || `cal:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 7)}`;
       const normalized = {
         id,
-        name: String(event.name || '未命名事件').trim().slice(0, 40),
+        name: String(event.name || '未命名事件').trim(),
         type: ['festival', 'anniversary', 'todo'].includes(event.type) ? event.type : 'anniversary',
         month: Math.max(1, Number(event.month) || 1),
         day: Math.max(1, Number(event.day) || 1),
-        days: Math.max(1, Math.min(365, Number(event.days) || 1)),
-        note: String(event.note || '').trim().slice(0, 140),
+        days: Math.max(1, Math.min(3650, Number(event.days) || 1)),
+        note: String(event.note || '').trim(),
         done: Boolean(event.done),
       };
       const idx = currentCal.items.findIndex(it => it.id === id);
@@ -346,7 +347,7 @@ function createCalendarStore() {
       }
     },
     async saveCurrentAsPreset(name) {
-      const cleanName = String(name || '').trim().slice(0, 30);
+      const cleanName = String(name || '').trim();
       if (!cleanName) throw new Error('请先输入预设名称');
       const id = `custom_preset:${Date.now().toString(36)}`;
       const preset = {

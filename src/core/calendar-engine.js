@@ -124,24 +124,27 @@ export function parseDateString(rawDate, rawWeekday = '', calendar = null) {
   const weekday = parseWeekdayString(rawWeekday) ?? parseWeekdayString(str);
   const defaultYear = Number(calendar?.currentYear) || (calendar?.kind === 'custom' ? 1 : null);
 
-  // 1. 若提供了自定义历法，优先匹配自定义历法的具体月份名称（如 春之月、夏之月、霜月等）
+  // 1. 若提供了自定义历法，优先匹配自定义历法的具体月份/阶段名称（如 春之月、新手期第一天、第一天灾第15天）
   if (calendar && Array.isArray(calendar.months)) {
     for (let i = 0; i < calendar.months.length; i++) {
       const monthName = String(calendar.months[i]?.name || '').trim();
       if (!monthName) continue;
       const escapedMonth = monthName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      // 匹配：[纪年] [第?YYYY年] 月份名 [DD日?]
-      const regex = new RegExp(`^(?:([^\\d\\s年|｜]+?)\\s*)?(?:第\\s*)?(?:(\\d{1,4})\\s*年\\s*)?${escapedMonth}\\s*(\\d{1,3})\\s*日?(?:[\\s,，·•].*)?$`, 'i');
+      // 匹配：[纪年] [第?YYYY年] 月份/阶段名 [第?]DD[天|日?]（支持中文数字和阿拉伯数字）
+      const regex = new RegExp(`^(?:([^\\d\\s年|｜]+?)\\s*)?(?:第\\s*)?(?:(\\d{1,4})\\s*年\\s*)?${escapedMonth}\\s*(?:第\\s*)?([零〇一二两三四五六七八九十百千\\d]{1,4})\\s*[天日号號]?(?:[\\s,，·•].*)?$`, 'iu');
       const m = str.match(regex);
       if (m) {
-        const era = m[1]?.trim() === '第' ? '' : (m[1]?.trim() || calendar.era || '');
-        return {
-          eraLabel: era,
-          year: m[2] ? Number(m[2]) : defaultYear,
-          month: i + 1,
-          day: Number(m[3]),
-          ...(weekday != null ? { weekday } : {}),
-        };
+        const dayVal = /^\d+$/.test(m[3]) ? Number(m[3]) : parseChineseInt(m[3]);
+        if (dayVal != null && dayVal >= 1) {
+          const era = m[1]?.trim() === '第' ? '' : (m[1]?.trim() || calendar.era || '');
+          return {
+            eraLabel: era,
+            year: m[2] ? Number(m[2]) : defaultYear,
+            month: i + 1,
+            day: dayVal,
+            ...(weekday != null ? { weekday } : {}),
+          };
+        }
       }
     }
     // 匹配 "第1季 15日" 或 "第2月 10日"

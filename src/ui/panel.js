@@ -33,11 +33,13 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     aiFocus: '',
     aiWorkdayNote: '',
     aiWeatherMood: '',
+    aiCalendarReq: '',
     aiFestivals: [],
     aiSchedules: [],
     aiPlanWeathers: [],
     aiWorkdayResult: null,
     aiWeatherResult: null,
+    aiCalendarResult: null,
     aiBusy: false,
     weatherModalOpen: false,
     previewOpen: false,
@@ -387,20 +389,21 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         <hr class="stc-divider">
         <label class="stc-label" for="stc-s-save-name">另存为预设</label>
         <div style="display:flex; gap:6px;">
-          <input id="stc-s-save-name" class="stc-input" type="text" placeholder="预设名称" maxlength="30">
+          <input id="stc-s-save-name" class="stc-input" type="text" placeholder="预设名称">
           <button type="button" class="stc-btn stc-btn-sm" data-action="save-as-preset">保存</button>
         </div>
       `;
     } else if (tab === 'custom') {
+      const monthSpecText = (calDesc.months || []).map(m => `${m.name}:${m.days}`).join(', ');
       bodyHtml = `
         <div class="stc-row">
           <div>
             <label class="stc-label" for="stc-c-title">名称</label>
-            <input id="stc-c-title" class="stc-input" type="text" placeholder="四季历" value="${escapeHtml(calDesc.title || '')}" maxlength="30">
+            <input id="stc-c-title" class="stc-input" type="text" placeholder="末日阶段历 / 四季历" value="${escapeHtml(calDesc.title || '')}">
           </div>
           <div>
             <label class="stc-label" for="stc-c-era">纪年</label>
-            <input id="stc-c-era" class="stc-input" type="text" placeholder="新历" value="${escapeHtml(calDesc.era || '')}" maxlength="20">
+            <input id="stc-c-era" class="stc-input" type="text" placeholder="末日 / 新历" value="${escapeHtml(calDesc.era || '')}">
           </div>
           <div>
             <label class="stc-label" for="stc-c-year">初始年</label>
@@ -409,12 +412,12 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         </div>
         <div class="stc-row">
           <div>
-            <label class="stc-label" for="stc-c-months">月数</label>
-            <input id="stc-c-months" class="stc-input" type="number" min="1" max="24" inputmode="numeric" value="${calDesc.months?.length || 4}">
+            <label class="stc-label" for="stc-c-months">默认阶段/月数</label>
+            <input id="stc-c-months" class="stc-input" type="number" min="1" max="36" inputmode="numeric" value="${calDesc.months?.length || 4}">
           </div>
           <div>
-            <label class="stc-label" for="stc-c-days">每月天数</label>
-            <input id="stc-c-days" class="stc-input" type="number" min="1" max="100" inputmode="numeric" value="${calDesc.months?.[0]?.days || 28}">
+            <label class="stc-label" for="stc-c-days">默认天数</label>
+            <input id="stc-c-days" class="stc-input" type="number" min="1" max="366" inputmode="numeric" value="${calDesc.months?.[0]?.days || 30}">
           </div>
         </div>
         <div class="stc-row">
@@ -427,11 +430,11 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
             <input id="stc-c-weekdays" class="stc-input" type="text" value="${escapeHtml((calDesc.weekdays || ['一', '二', '三', '四', '五', '六', '日']).join(','))}">
           </div>
         </div>
-        <label class="stc-label" for="stc-c-month-names">月份名（逗号，可选）</label>
-        <input id="stc-c-month-names" class="stc-input" type="text" placeholder="春之月,夏之月,秋之月,冬之月" value="${escapeHtml((calDesc.months || []).map(m => m.name).join(','))}">
+        <label class="stc-label" for="stc-c-month-names">各月/阶段与天数（支持 名称:天数，逗号或换行分隔，各阶段天数可不同）</label>
+        <textarea id="stc-c-month-names" class="stc-textarea" rows="3" placeholder="例：新手期:7, 第一天灾:60, 休整期:14, 第二天灾:60">${escapeHtml(monthSpecText)}</textarea>
 
         <label class="stc-label" for="stc-c-preset-name">存为预设（可选）</label>
-        <input id="stc-c-preset-name" class="stc-input" type="text" placeholder="留空仅当前生效" maxlength="30">
+        <input id="stc-c-preset-name" class="stc-input" type="text" placeholder="留空仅当前生效">
 
         <div class="stc-row-flex" style="margin-top:12px; justify-content:flex-end;">
           <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="create-custom-calendar">创建并应用</button>
@@ -473,7 +476,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           <button type="button" class="stc-icon-btn is-sm" data-action="jump-api-settings" title="切换副 API">${uiIcon('tuning')}</button>
         </div>
         <label class="stc-label" for="stc-ai-setting">世界观 / 要求</label>
-        <input id="stc-ai-setting" class="stc-input" type="text" placeholder="可选，如：古风修仙 / 赛博都市" value="${escapeHtml(ui.aiSetting)}" maxlength="120">
+        <input id="stc-ai-setting" class="stc-input" type="text" placeholder="可选，如：古风修仙 / 赛博都市" value="${escapeHtml(ui.aiSetting)}">
         <div class="stc-row" style="margin-top:6px;">
           <div>
             <label class="stc-label" for="stc-ai-count">数量</label>
@@ -564,7 +567,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           <button type="button" class="stc-icon-btn is-sm" data-action="jump-api-settings" title="切换副 API">${uiIcon('tuning')}</button>
         </div>
         <label class="stc-label" for="stc-ai-workday-note">角色职业 / 作息偏好（可选）</label>
-        <input id="stc-ai-workday-note" class="stc-input" type="text" placeholder="如：夜班医生 / 高中生 / 宗门弟子" value="${escapeHtml(ui.aiWorkdayNote)}" maxlength="120">
+        <input id="stc-ai-workday-note" class="stc-input" type="text" placeholder="如：夜班医生 / 高中生 / 宗门弟子" value="${escapeHtml(ui.aiWorkdayNote)}">
         <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-workday" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '推演作息'}</button>
         ${wr ? `
           <div class="stc-card" style="margin-top:10px; font-size:12.5px;">
@@ -589,7 +592,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           <button type="button" class="stc-icon-btn is-sm" data-action="jump-api-settings" title="切换副 API">${uiIcon('tuning')}</button>
         </div>
         <label class="stc-label" for="stc-ai-weather-mood">剧情氛围 / 天气倾向（可选）</label>
-        <input id="stc-ai-weather-mood" class="stc-input" type="text" placeholder="如：山雨欲来 / 末日酸雨 / 浪漫初雪" value="${escapeHtml(ui.aiWeatherMood)}" maxlength="120">
+        <input id="stc-ai-weather-mood" class="stc-input" type="text" placeholder="如：山雨欲来 / 末日酸雨 / 浪漫初雪" value="${escapeHtml(ui.aiWeatherMood)}">
         <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-weather" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '推演今日天气'}</button>
         ${we ? `
           <div class="stc-card" style="margin-top:10px; font-size:12.5px;">
@@ -602,6 +605,32 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           </div>
         ` : ''}
       `;
+    } else if (tab === 'calendar') {
+      const cr = ui.aiCalendarResult;
+      bodyHtml = `
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <span class="stc-hint">渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong></span>
+          <button type="button" class="stc-icon-btn is-sm" data-action="jump-api-settings" title="切换副 API">${uiIcon('tuning')}</button>
+        </div>
+        <label class="stc-label" for="stc-ai-cal-req">历法 / 阶段要求（可选，支持非均匀天数的阶段历）</label>
+        <textarea id="stc-ai-cal-req" class="stc-textarea" rows="3" placeholder="例：末日求生阶段历，新手期7天，后面第一天灾60天、休整期14天...">${escapeHtml(ui.aiCalendarReq)}</textarea>
+        <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-calendar" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '推演自定义历法'}</button>
+        ${cr ? `
+          <div class="stc-card" style="margin-top:10px; font-size:12.5px;">
+            <div style="font-weight:600; margin-bottom:4px;">${escapeHtml(cr.title)}${cr.era ? ` · ${escapeHtml(cr.era)}` : ''}</div>
+            ${cr.note ? `<div class="stc-hint" style="margin-bottom:8px;">${escapeHtml(cr.note)}</div>` : ''}
+            <div style="display:flex; flex-direction:column; gap:4px;">
+              ${cr.months.map((m, i) => `
+                <div class="stc-row-flex" style="padding:4px 8px; border-radius:7px; background:var(--stc-surface-2);">
+                  <span>${i + 1}. <strong>${escapeHtml(m.name)}</strong></span>
+                  <span class="stc-tag">${m.days} 天</span>
+                </div>
+              `).join('')}
+            </div>
+            <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-calendar">应用为当前历法</button>
+          </div>
+        ` : ''}
+      `;
     } else {
       const pKey = ui.aiPromptKey || 'festival';
       const curPromptVal = savedPrompts[pKey] || defaults[pKey] || '';
@@ -611,6 +640,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         <select id="stc-prompt-select" class="stc-select">
           <option value="festival" ${pKey === 'festival' ? 'selected' : ''}>节日构想提示词</option>
           <option value="schedule" ${pKey === 'schedule' ? 'selected' : ''}>多日统筹推演提示词</option>
+          <option value="calendar" ${pKey === 'calendar' ? 'selected' : ''}>历法推演提示词</option>
           <option value="workday" ${pKey === 'workday' ? 'selected' : ''}>作息推演提示词</option>
           <option value="weather" ${pKey === 'weather' ? 'selected' : ''}>天气推演提示词</option>
         </select>
@@ -630,8 +660,9 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         <div class="stc-submodal" data-stop-close>
           <div class="stc-submodal-head">
             <div class="stc-tabs">
-              <button type="button" class="stc-tab${tab === 'festivals' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="festivals">节日</button>
               <button type="button" class="stc-tab${tab === 'schedules' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="schedules">统筹</button>
+              <button type="button" class="stc-tab${tab === 'calendar' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="calendar">历法</button>
+              <button type="button" class="stc-tab${tab === 'festivals' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="festivals">节日</button>
               <button type="button" class="stc-tab${tab === 'workday' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="workday">作息</button>
               <button type="button" class="stc-tab${tab === 'weather' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="weather">天气</button>
               <button type="button" class="stc-tab${tab === 'prompts' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="prompts">提示词</button>
@@ -821,7 +852,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           <button type="button" class="stc-icon-btn is-sm" data-action="close-form" title="关闭">${uiIcon('close')}</button>
         </div>
         <label class="stc-label" for="stc-f-name">名称</label>
-        <input id="stc-f-name" class="stc-input" name="name" type="text" placeholder="纪念日 / 节庆 / 约定" value="${escapeHtml(ui.draft?.name || '')}" required maxlength="40">
+        <input id="stc-f-name" class="stc-input" name="name" type="text" placeholder="纪念日 / 节庆 / 约定" value="${escapeHtml(ui.draft?.name || '')}" required>
         <label class="stc-label" for="stc-f-type">类型</label>
         <select id="stc-f-type" class="stc-select" name="type">
           <option value="festival" ${ui.draft?.type === 'festival' ? 'selected' : ''}>节日</option>
@@ -830,20 +861,20 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         </select>
         <div class="stc-row">
           <div>
-            <label class="stc-label" for="stc-f-month">月</label>
+            <label class="stc-label" for="stc-f-month">月/阶段</label>
             <input id="stc-f-month" class="stc-input" name="month" type="number" min="1" max="${calendar.totalMonths || 12}" inputmode="numeric" value="${ui.draft?.month || calendar.month || 1}" required>
           </div>
           <div>
             <label class="stc-label" for="stc-f-day">日</label>
-            <input id="stc-f-day" class="stc-input" name="day" type="number" min="1" max="${calendar.daysInMonth || 31}" inputmode="numeric" value="${ui.draft?.day || selected?.day || 1}" required>
+            <input id="stc-f-day" class="stc-input" name="day" type="number" min="1" max="${calendar.daysInMonth || 366}" inputmode="numeric" value="${ui.draft?.day || selected?.day || 1}" required>
           </div>
           <div>
             <label class="stc-label" for="stc-f-days">天数</label>
-            <input id="stc-f-days" class="stc-input" name="days" type="number" min="1" max="365" inputmode="numeric" value="${ui.draft?.days || 1}">
+            <input id="stc-f-days" class="stc-input" name="days" type="number" min="1" max="3650" inputmode="numeric" value="${ui.draft?.days || 1}">
           </div>
         </div>
-        <label class="stc-label" for="stc-f-note">说明</label>
-        <input id="stc-f-note" class="stc-input" name="note" type="text" placeholder="可选" value="${escapeHtml(ui.draft?.note || '')}" maxlength="140">
+        <label class="stc-label" for="stc-f-note">说明（不限字数，支持 {{random:A,B}}）</label>
+        <textarea id="stc-f-note" class="stc-textarea" name="note" rows="3" placeholder="可选">${escapeHtml(ui.draft?.note || '')}</textarea>
         <div class="stc-row-flex" style="margin-top:10px; justify-content:flex-end;">
           <button type="button" class="stc-btn stc-btn-sm" data-action="close-form">取消</button>
           <button type="submit" class="stc-btn stc-btn-primary stc-btn-sm">保存</button>
@@ -1303,20 +1334,28 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         const title = root.querySelector('#stc-c-title')?.value?.trim() || '自定义历法';
         const era = root.querySelector('#stc-c-era')?.value?.trim() || '';
         const currentYear = Math.max(1, Number(root.querySelector('#stc-c-year')?.value) || 1);
-        const monthCount = Math.min(24, Math.max(1, Number(root.querySelector('#stc-c-months')?.value) || 12));
-        const daysPerMonth = Math.min(100, Math.max(1, Number(root.querySelector('#stc-c-days')?.value) || 30));
+        const defaultMonthCount = Math.min(36, Math.max(1, Number(root.querySelector('#stc-c-months')?.value) || 12));
+        const defaultDays = Math.min(366, Math.max(1, Number(root.querySelector('#stc-c-days')?.value) || 30));
         const weekdayCycle = Math.min(14, Math.max(1, Number(root.querySelector('#stc-c-cycle')?.value) || 7));
         const rawWeekdays = (root.querySelector('#stc-c-weekdays')?.value || '').split(/[,，]/).map(s => s.trim()).filter(Boolean);
-        const rawMonths = (root.querySelector('#stc-c-month-names')?.value || '').split(/[,，]/).map(s => s.trim()).filter(Boolean);
+        const rawSpecs = (root.querySelector('#stc-c-month-names')?.value || '').split(/[,，\n;；]+/).map(s => s.trim()).filter(Boolean);
         const presetName = root.querySelector('#stc-c-preset-name')?.value?.trim() || '';
-        const months = Array.from({ length: monthCount }, (_, i) => ({
-          name: rawMonths[i] || `${i + 1}月`,
-          days: daysPerMonth,
-        }));
+        const months = rawSpecs.length
+          ? rawSpecs.map((spec, i) => {
+              const m = /^(.+?)\s*[:：]\s*(\d{1,3})\s*[天日]?$/u.exec(spec);
+              if (m) {
+                return { name: m[1].trim() || `第${i + 1}阶段`, days: Math.min(366, Math.max(1, Number(m[2]) || defaultDays)) };
+              }
+              return { name: spec, days: defaultDays };
+            })
+          : Array.from({ length: defaultMonthCount }, (_, i) => ({
+              name: `${i + 1}月`,
+              days: defaultDays,
+            }));
         const weekdays = Array.from({ length: weekdayCycle }, (_, i) => rawWeekdays[i] || `${i + 1}`);
         await store.applyCustomCalendar({ title, era, currentYear, months, weekdayCycle, weekdays }, presetName);
         injector.syncPrompts();
-        notify('success', `已应用「${title}」`);
+        notify('success', `已应用「${title}」（共 ${months.length} 个阶段/月）`);
         ui.monthOffset = 0;
         ui.selectedDay = null;
         render();
@@ -1455,6 +1494,39 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         ui.aiWeatherResult = null;
         ui.aiOpen = false;
         notify('success', `已锁定 ${dateKey} 天气`);
+        render();
+        return;
+      }
+      if (action === 'run-ai-calendar') {
+        ui.aiCalendarReq = root.querySelector('#stc-ai-cal-req')?.value?.trim() || '';
+        ui.aiBusy = true;
+        render();
+        try {
+          ui.aiCalendarResult = await aiService.deduceCalendar({ requirement: ui.aiCalendarReq });
+          if (!ui.aiCalendarResult) notify('warning', 'AI 未返回有效历法 JSON');
+        } finally {
+          ui.aiBusy = false;
+          render();
+        }
+        return;
+      }
+      if (action === 'apply-ai-calendar') {
+        if (!ui.aiCalendarResult) return;
+        const cr = ui.aiCalendarResult;
+        await store.applyCustomCalendar({
+          title: cr.title,
+          era: cr.era,
+          currentYear: cr.currentYear,
+          months: cr.months,
+          weekdayCycle: cr.weekdayCycle,
+          weekdays: cr.weekdays,
+        }, cr.title);
+        injector.syncPrompts();
+        ui.aiCalendarResult = null;
+        ui.aiOpen = false;
+        ui.monthOffset = 0;
+        ui.selectedDay = null;
+        notify('success', `已应用自定义历法「${cr.title}」`);
         render();
         return;
       }

@@ -33,9 +33,22 @@ const PROMPT_WORKDAY_DEDUCE = `[角色作息推演助手]
 const PROMPT_WEATHER_DEDUCE = `[环境天气推演助手]
 - 功能: 结合世界观时代（现代/古代/末日/奇幻）、当前剧情日期、所在地点与剧情氛围，推演一段沉浸感强的当日天气与环境描写。
 - type 必须从以下枚举中选一个: sunny, partly_cloudy, cloudy, overcast, light_rain, moderate_rain, heavy_rain, thunderstorm, light_snow, heavy_snow, sunny_hot, foggy。
-- temp 为合理整数摄氏度；extreme 表示是否属于极端天气（true/false）；prompt 为 30~80 字的环境气象提示词（可酌情结合 {{random:细节A,细节B}} 随机微调氛围）。
+- temp 为合理整数摄氏度；extreme 表示是否属于极端天气（true/false）；prompt 为环境气象提示词（可酌情结合 {{random:细节A,细节B}} 随机微调氛围）。
 - 输出要求: 只输出合法的 JSON 格式，不要输出任何其他多余文本。
 - JSON 格式: {"type":"light_rain","cn":"小雨","temp":16,"extreme":false,"prompt":"细雨淅沥，青石板泛着湿润微光，空气中透着微凉草木气息。"}`;
+
+const PROMPT_CALENDAR_DEDUCE = `[世界观与阶段历法推演助手]
+- 功能: 根据角色卡、世界书、剧情记忆与用户要求，设计一套完全贴合当前世界观或玩法的自定义历法（支持传统架空历法、修仙纪年、也支持末日求生/副本阶段式历法，例如新手期7天、第一天灾60天、休整期14天等，每个阶段/月份的天数可以各不相同）。
+- 字段规范:
+  - title: 历法名称（如 "末日天灾阶段历"、"星海纪元历"）。
+  - era: 纪年或阶段前缀（可为空）。
+  - currentYear: 初始年份/轮次整数（通常为 1）。
+  - weekdayCycle: 一周/一旬天数（通常为 7，也可自定义如 5/10）。
+  - weekdays: 长度等于 weekdayCycle 的星期名数组。
+  - months: 阶段或月份数组，每项包含 {"name":"阶段或月份名","days":天数}，天数支持 1~366 天且各阶段天数可不同。
+  - note: 简短的历法说明。
+- 输出要求: 只输出合法的 JSON 格式，不要输出任何其他多余文本。
+- JSON 格式: {"title":"末日求生阶段历","era":"末日","currentYear":1,"weekdayCycle":7,"weekdays":["一","二","三","四","五","六","日"],"months":[{"name":"新手期","days":7},{"name":"第一天灾·极寒","days":60},{"name":"短暂休整期","days":14}],"note":"前7天为新手保护期，随后进入60天极寒天灾。"}`;
 
 function normalizeBaseUrl(url) {
   let u = String(url || '').trim().replace(/\/+$/, '');
@@ -436,6 +449,7 @@ function createCalendarAiService({ store }) {
       schedule: PROMPT_SCHEDULE_DEDUCE,
       workday: PROMPT_WORKDAY_DEDUCE,
       weather: PROMPT_WEATHER_DEDUCE,
+      calendar: PROMPT_CALENDAR_DEDUCE,
     }),
     async fetchModels(url, apiKey) {
       const ctx = getStContext();
@@ -477,6 +491,7 @@ function createCalendarAiService({ store }) {
       const calState = store.getCurrentCalendar();
       const desc = calState.descriptor || defaultGregorianCalendar();
       const maxMonths = desc.months?.length || 12;
+      const monthSchemaText = (desc.months || []).map((m, i) => `${i + 1}.${m.name}(${m.days}天)`).join('、');
       const customItems = calState.items || [];
       const disableBuiltin = Boolean(desc.disableBuiltinFestivals);
       const existing = [...(disableBuiltin ? [] : BUILTIN_FESTIVALS), ...customItems]
@@ -486,7 +501,7 @@ function createCalendarAiService({ store }) {
       const storyCtx = await gatherStoryContext();
       const userParts = [
         storyCtx.assembledContext,
-        `【当前历法】${desc.title || '公历'}（共 ${maxMonths} 个月）`,
+        `【当前历法】${desc.title || '公历'}（共 ${maxMonths} 个月/阶段：${monthSchemaText || '标准12月'}）`,
         existing.length ? `【已有节日参考（请勿重复）】\n${existing.join('、')}` : '',
         setting ? `【用户特别要求/世界观】${setting}` : '',
         `请构想 ${Math.max(1, Math.min(8, Number(count) || 3))} 个契合世界观的节日或纪念日，只返回 JSON。`,
@@ -499,21 +514,26 @@ function createCalendarAiService({ store }) {
       ]);
       const parsed = parseAiJsonObject(reply);
       const festivals = Array.isArray(parsed?.festivals) ? parsed.festivals : [];
-      return festivals.map((item, idx) => ({
-        id: `ai:festival:${Date.now().toString(36)}:${idx}`,
-        name: String(item.name || '未命名节日').trim(),
-        type: item.type === 'anniversary' ? 'anniversary' : 'festival',
-        month: Math.min(maxMonths, Math.max(1, Number(item.month) || 1)),
-        day: Math.min(31, Math.max(1, Number(item.day) || 1)),
-        days: Math.max(1, Number(item.days) || 1),
-        note: String(item.note || '').trim(),
-        selected: true,
-      }));
+      return festivals.map((item, idx) => {
+        const m = Math.min(maxMonths, Math.max(1, Number(item.month) || 1));
+        const maxDay = Number(desc.months?.[m - 1]?.days) || 31;
+        return {
+          id: `ai:festival:${Date.now().toString(36)}:${idx}`,
+          name: String(item.name || '未命名节日').trim(),
+          type: item.type === 'anniversary' ? 'anniversary' : 'festival',
+          month: m,
+          day: Math.min(maxDay, Math.max(1, Number(item.day) || 1)),
+          days: Math.max(1, Number(item.days) || 1),
+          note: String(item.note || '').trim(),
+          selected: true,
+        };
+      });
     },
     async deduceSchedules({ days = 7, focus = '' } = {}) {
       const calState = store.getCurrentCalendar();
       const desc = calState.descriptor || defaultGregorianCalendar();
       const maxMonths = desc.months?.length || 12;
+      const monthSchemaText = (desc.months || []).map((m, i) => `${i + 1}.${m.name}(${m.days}天)`).join('、');
       const msgs = getChatMessages();
       const timeInfo = readPhoneTime(msgs);
       const now = new Date();
@@ -524,6 +544,7 @@ function createCalendarAiService({ store }) {
       const storyCtx = await gatherStoryContext();
       const userParts = [
         storyCtx.assembledContext,
+        `【当前历法结构】${desc.title || '公历'}（共 ${maxMonths} 个月/阶段：${monthSchemaText || '标准12月'}；month 请填对应序号 1~${maxMonths}，day 请填该阶段内第几天）`,
         `【当前剧情时间】${currentDateStr}${timeInfo?.time ? ` ${timeInfo.time}` : ''}`,
         `【当前地点】${loc}`,
         `【推演天数】未来 ${Math.max(1, Math.min(14, Number(days) || 7))} 天`,
@@ -543,32 +564,77 @@ function createCalendarAiService({ store }) {
         : (Array.isArray(parsed?.schedules) ? parsed.schedules : []);
       const rawWeathers = Array.isArray(parsed?.weathers) ? parsed.weathers : [];
 
-      const events = rawEvents.map((item, idx) => ({
-        id: `ai:plan:ev:${Date.now().toString(36)}:${idx}`,
-        title: String(item.title || item.name || '事件安排').trim(),
-        type: ['festival', 'anniversary', 'todo'].includes(item.type) ? item.type : 'todo',
-        month: Math.min(maxMonths, Math.max(1, Number(item.month) || 1)),
-        day: Math.min(31, Math.max(1, Number(item.day) || 1)),
-        time: String(item.time || '').trim(),
-        location: String(item.location || '').trim(),
-        note: String(item.note || '').trim(),
-        days: Math.max(1, Number(item.days) || 1),
-        selected: true,
-      }));
+      const events = rawEvents.map((item, idx) => {
+        const m = Math.min(maxMonths, Math.max(1, Number(item.month) || 1));
+        const maxDay = Number(desc.months?.[m - 1]?.days) || 31;
+        return {
+          id: `ai:plan:ev:${Date.now().toString(36)}:${idx}`,
+          title: String(item.title || item.name || '事件安排').trim(),
+          type: ['festival', 'anniversary', 'todo'].includes(item.type) ? item.type : 'todo',
+          month: m,
+          day: Math.min(maxDay, Math.max(1, Number(item.day) || 1)),
+          time: String(item.time || '').trim(),
+          location: String(item.location || '').trim(),
+          note: String(item.note || '').trim(),
+          days: Math.max(1, Number(item.days) || 1),
+          selected: true,
+        };
+      });
 
-      const weathers = rawWeathers.map((w, idx) => ({
-        id: `ai:plan:we:${Date.now().toString(36)}:${idx}`,
-        month: Math.min(maxMonths, Math.max(1, Number(w.month) || 1)),
-        day: Math.min(31, Math.max(1, Number(w.day) || 1)),
-        type: validTypes.has(String(w.type)) ? String(w.type) : 'cloudy',
-        cn: String(w.cn || '多云').trim().slice(0, 12),
-        temp: Number.isFinite(Number(w.temp)) ? Math.round(Number(w.temp)) : 20,
-        extreme: Boolean(w.extreme),
-        customPrompt: String(w.prompt || '').trim(),
-        selected: true,
-      }));
+      const weathers = rawWeathers.map((w, idx) => {
+        const m = Math.min(maxMonths, Math.max(1, Number(w.month) || 1));
+        const maxDay = Number(desc.months?.[m - 1]?.days) || 31;
+        return {
+          id: `ai:plan:we:${Date.now().toString(36)}:${idx}`,
+          month: m,
+          day: Math.min(maxDay, Math.max(1, Number(w.day) || 1)),
+          type: validTypes.has(String(w.type)) ? String(w.type) : 'cloudy',
+          cn: String(w.cn || '多云').trim(),
+          temp: Number.isFinite(Number(w.temp)) ? Math.round(Number(w.temp)) : 20,
+          extreme: Boolean(w.extreme),
+          customPrompt: String(w.prompt || '').trim(),
+          selected: true,
+        };
+      });
 
       return { events, weathers };
+    },
+    async deduceCalendar({ requirement = '' } = {}) {
+      const storyCtx = await gatherStoryContext();
+      const userParts = [
+        storyCtx.assembledContext,
+        requirement ? `【用户历法/阶段要求】${requirement}` : '【用户历法/阶段要求】请根据上述世界观与玩法设计一套贴合的自定义历法或阶段历（每个阶段/月份天数可不同）。',
+        '请只返回合法的历法结构 JSON。',
+      ].filter(Boolean).join('\n\n');
+
+      const customSys = String(store.getGlobal().aiConfig?.prompts?.calendar || '').trim();
+      const reply = await requestCompletion([
+        { role: 'system', content: customSys || PROMPT_CALENDAR_DEDUCE },
+        { role: 'user', content: userParts },
+      ]);
+      const parsed = parseAiJsonObject(reply);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const rawMonths = Array.isArray(parsed.months) ? parsed.months : [];
+      const months = rawMonths
+        .map((m, idx) => ({
+          name: String(m?.name || `第${idx + 1}阶段`).trim(),
+          days: Math.min(366, Math.max(1, Number(m?.days) || 30)),
+        }))
+        .filter(m => m.name);
+      if (!months.length) return null;
+      const weekdayCycle = Math.min(14, Math.max(1, Number(parsed.weekdayCycle) || 7));
+      const rawWk = Array.isArray(parsed.weekdays) ? parsed.weekdays.map(s => String(s || '').trim()).filter(Boolean) : [];
+      const defaultWk = ['一', '二', '三', '四', '五', '六', '日'];
+      const weekdays = Array.from({ length: weekdayCycle }, (_, i) => rawWk[i] || defaultWk[i] || `${i + 1}`);
+      return {
+        title: String(parsed.title || '自定义历法').trim(),
+        era: String(parsed.era || '').trim(),
+        currentYear: Math.max(1, Number(parsed.currentYear) || 1),
+        weekdayCycle,
+        weekdays,
+        months,
+        note: String(parsed.note || '').trim(),
+      };
     },
     async deduceWorkday({ note = '' } = {}) {
       const storyCtx = await gatherStoryContext();
