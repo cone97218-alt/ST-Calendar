@@ -55,7 +55,7 @@ function parseAncientClock(raw) {
 
 function looksLikeDateText(text) {
   if (!text || typeof text !== 'string') return false;
-  return /(?:\d{2,4}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}日?)?)|(?:\d{1,2}\s*月\s*\d{1,2}\s*[日号])|(?:[一二三四五六七八九十冬腊正元]{1,3}月\s*[初十廿卅一二三四五六七八九]{1,3})|(?:第\s*\d+\s*天)|(?:[甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]年)/u.test(text);
+  return /(?:\d{2,4}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}日?)?)|(?:\d{1,2}\s*月\s*\d{1,2}\s*[日号])|(?:[一二三四五六七八九十冬腊臘正元]{1,3}月\s*[初十廿卅一二三四五六七八九\d]{1,3})|(?:第\s*[零〇一二两三四五六七八九十百千\d]{1,4}\s*[天日])|(?:\bDay\s*\d{1,4}\b)|(?:[甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]年)/iu.test(text);
 }
 
 function parseBbsTime(raw, { allowAncient = true, allowDateOnly = true } = {}) {
@@ -103,9 +103,20 @@ function parseTopFormatTime(body) {
   if (typeof body !== 'string' || !body.includes('✧')) return null;
   const bars = [...body.matchAll(/✧([^✧\r\n]+?[|｜][^✧\r\n]+?)✧/gu)];
   for (let i = bars.length - 1; i >= 0; i--) {
-    const timeField = bars[i][1].split(/[|｜]/)[0]?.trim();
-    const parsed = parseBbsTime(timeField, { allowAncient: true, allowDateOnly: true });
-    if (parsed) return { ...parsed, sourceLabel: '剧情顶栏' };
+    const parts = bars[i][1].split(/[|｜]/).map(s => s.trim()).filter(Boolean);
+    let foundDate = '';
+    let foundWeekday = '';
+    let foundTime = '';
+    for (const seg of parts) {
+      const parsed = parseBbsTime(seg, { allowAncient: true, allowDateOnly: true });
+      if (!parsed) continue;
+      if (parsed.date && !foundDate) foundDate = parsed.date;
+      if (parsed.weekday && !foundWeekday) foundWeekday = parsed.weekday;
+      if (parsed.time && !foundTime) foundTime = parsed.time;
+    }
+    if (foundDate || foundTime) {
+      return { source: 'story', sourceLabel: '剧情顶栏', date: foundDate, weekday: foundWeekday, time: foundTime };
+    }
   }
   return null;
 }
@@ -120,6 +131,12 @@ function parseStoryBodyTime(body) {
   const fullDate = [...body.matchAll(/((?:1\d{3}|2\d{3})\s*[年\-/.]\s*\d{1,2}\s*[月\-/.]\s*\d{1,2}\s*日?(?:\s*(?:星期[一二三四五六日天]|周[一二三四五六日天]))?(?:\s*(?:上午|下午|中午|凌晨|清晨|早晨|早上|晚上|夜间)?\s*\d{1,2}\s*[:：]\s*\d{2})?)/gu)];
   if (fullDate.length) {
     const parsed = parseBbsTime(fullDate[fullDate.length - 1][1].trim(), { allowAncient: true, allowDateOnly: true });
+    if (parsed) return { ...parsed, sourceLabel: '剧情正文' };
+  }
+  // 匹配末日/副本天数格式（如 新手期第一天 / 末日第12天 / Day 5）
+  const dayMatch = [...body.matchAll(/([^\s|｜【】\[\]()（）,，。！？]{0,12}(?:第\s*[零〇一二两三四五六七八九十百千\d]{1,4}\s*[天日]|Day\s*\d{1,4})(?:\s*(?:[子丑寅卯辰巳午未申酉戌亥]时(?:初|正)?(?:[一二三四1234]刻)?|[一二三四五12345]更|破晓|黎明|清晨|早晨|早上|上午|正午|中午|午后|下午|傍晚|黄昏|入夜|夜晚|晚上|深夜|午夜|凌晨|\d{1,2}\s*[:：]\s*\d{2}))?)/giu)];
+  if (dayMatch.length) {
+    const parsed = parseBbsTime(dayMatch[dayMatch.length - 1][1].trim(), { allowAncient: true, allowDateOnly: true });
     if (parsed) return { ...parsed, sourceLabel: '剧情正文' };
   }
   return null;

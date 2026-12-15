@@ -314,6 +314,26 @@ async function runTests() {
   assert.equal(bbsPreview.timeSource, '柏宝书', '正文无时间栏时应自动从柏宝书读取剧情时间');
   assert.ok(bbsPreview.storyTime.includes('2026年5月1日'), '应解析出柏宝书中的剧情日期');
 
+  // 5.10 测试古代时辰 + 标题|时间|天气|地点 四段顶栏
+  host.SillyTavern.getContext().chat = [
+    { is_user: false, name: 'Alice', mes: '✧初入长安 | 贞观三年三月十五 巳时 | 微雨 | 长安-朱雀大街✧\n细雨蒙蒙。' },
+  ];
+  const ancientMonth = host.STCalendar.getMonth(0);
+  const ancientPreview = host.STCalendar.getInjectPreview();
+  assert.equal(ancientMonth.month, 3, '古风汉字日期应解析为 3 月');
+  assert.equal(ancientMonth.weather?.location, '长安', '四段顶栏应跳过标题与天气并识别地点长安');
+  assert.ok(ancientPreview.storyTime.includes('10:00'), '巳时应换算为 10:00');
+
+  // 5.11 测试末日求生「新手期第一天」+ 四段顶栏
+  host.SillyTavern.getContext().chat = [
+    { is_user: false, name: 'Alice', mes: '✧第一章 废墟苏醒 | 新手期第一天 08:30 | 阴天 16°C | 避难所-东门✧\n警报响起。' },
+  ];
+  const survMonth = host.STCalendar.getMonth(0);
+  const survPreview = host.STCalendar.getInjectPreview();
+  assert.equal(survMonth.month, 1, '新手期第一天应映射到第 1 月');
+  assert.equal(survMonth.weather?.location, '避难所', '四段顶栏应识别地点避难所');
+  assert.ok(survPreview.storyTime.includes('新手期第一天'), '预览应显示新手期第一天');
+
   // 6. 模拟热重载（再次执行 bundle），验证旧实例幂等清理不重复注入入口
   vm.runInContext(bundleCode, ctx);
   await new Promise(r => setTimeout(r, 60));

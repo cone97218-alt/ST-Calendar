@@ -1,22 +1,49 @@
 // 独立日历业务门面：剧情时间/地点解析（兼容柏宝书）、月历视图、作息/天气/日历提示词
 
+function looksLikeWeatherSegment(seg) {
+  if (!seg) return false;
+  if (/[°℃]/.test(seg)) return true;
+  if (/^(?:晴|晴朗|晴天|晴间多云|多云|少云|阴|阴天|小雨|中雨|大雨|暴雨|阵雨|雷阵雨|细雨|微雨|小雪|中雪|大雪|暴雪|风雪|雨夹雪|雾|大雾|晨雾|微风|大风|狂风|台风|酷热|闷热|寒冷|温暖|凉爽|沙尘|霜冻)(?:[\s·•,，].*)?$/u.test(seg)) {
+    return true;
+  }
+  return false;
+}
+
+function looksLikeTitleSegment(seg, index, total) {
+  if (!seg) return false;
+  if (/^(?:第\s*[零〇一二两三四五六七八九十百千\d]+\s*[章回节幕卷]|序章|尾声|番外|Chapter\s*\d+)/iu.test(seg)) return true;
+  // 3段及以上（如 标题|时间|地点 或 标题|时间|天气|地点）时，第一段若不是时间也不是地点层级，通常为标题
+  if (total >= 3 && index === 0 && !/[→\-—／/]/.test(seg)) return true;
+  return false;
+}
+
 function parseTopFormatLocation(body) {
   if (typeof body !== 'string' || !body.includes('✧')) return '';
   const bars = [...body.matchAll(/✧([^✧\r\n]+?[|｜][^✧\r\n]+?)✧/gu)];
   for (let i = bars.length - 1; i >= 0; i--) {
-    const rawBar = bars[i][1];
-    const parts = rawBar.split(/[|｜]/);
-    if (parts.length >= 2) {
-      let locField = parts[1].trim();
-      if (locField.includes('→')) {
-        const arrowParts = locField.split('→');
-        const dest = arrowParts[arrowParts.length - 1]?.trim();
-        if (dest) locField = dest;
-      }
-      const hierarchy = locField.split(/\s*[-—／/]\s*/);
-      const mainLoc = hierarchy[0]?.trim();
-      if (mainLoc) return mainLoc;
+    const parts = bars[i][1].split(/[|｜]/).map(s => s.trim()).filter(Boolean);
+    if (parts.length < 2) continue;
+
+    // 倒序挑选最像地点的分段：跳过时间/日期段、天气段和标题段
+    let candidate = '';
+    for (let j = parts.length - 1; j >= 0; j--) {
+      const seg = parts[j];
+      if (parseBbsTime(seg, { allowAncient: true, allowDateOnly: true })) continue;
+      if (looksLikeWeatherSegment(seg)) continue;
+      if (looksLikeTitleSegment(seg, j, parts.length)) continue;
+      candidate = seg;
+      break;
     }
+    if (!candidate) continue;
+
+    if (candidate.includes('→')) {
+      const arrowParts = candidate.split('→');
+      const dest = arrowParts[arrowParts.length - 1]?.trim();
+      if (dest) candidate = dest;
+    }
+    const hierarchy = candidate.split(/\s*[-—／/]\s*/);
+    const mainLoc = hierarchy[0]?.trim();
+    if (mainLoc) return mainLoc;
   }
   return '';
 }

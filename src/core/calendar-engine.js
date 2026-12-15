@@ -225,6 +225,36 @@ export function parseDateString(rawDate, rawWeekday = '', calendar = null) {
       ...(weekday != null ? { weekday } : {}),
     };
   }
+  // 5. 末日/求生/副本天数格式（如 "新手期第一天" / "末日第12天" / "Day 5"）
+  match = str.match(/^(?:([^\d\s|｜]+?)\s*)?(?:第\s*([零〇一二两三四五六七八九十百千\d]{1,4})\s*[天日]|Day\s*(\d{1,4}))(?:[\s,，·•].*)?$/iu);
+  if (match) {
+    const totalDay = match[2] ? parseChineseInt(match[2]) : Number(match[3]);
+    if (Number.isInteger(totalDay) && totalDay >= 1) {
+      const cal = calendar || defaultGregorianCalendar();
+      const monthCount = Array.isArray(cal.months) && cal.months.length ? cal.months.length : 12;
+      let rem = totalDay;
+      let yearOffset = 0;
+      let monthIdx = 1;
+      let guard = 0;
+      while (guard++ < 500) {
+        const len = daysInMonth(cal, monthIdx, (defaultYear ?? 1) + yearOffset) || 30;
+        if (rem <= len) break;
+        rem -= len;
+        monthIdx += 1;
+        if (monthIdx > monthCount) {
+          monthIdx = 1;
+          yearOffset += 1;
+        }
+      }
+      return {
+        year: (defaultYear ?? 1) + yearOffset,
+        month: monthIdx,
+        day: rem,
+        eraLabel: match[1]?.trim() || calendar?.era || '',
+        ...(weekday != null ? { weekday } : {}),
+      };
+    }
+  }
   return null;
 }
 
