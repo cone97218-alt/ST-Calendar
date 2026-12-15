@@ -14,7 +14,9 @@ function createPromptInjector({ store, calendarReader }) {
       try {
         const calCtx = calendarReader.context('');
         if (Array.isArray(calCtx?.events) && calCtx.events.length) {
-          const lines = calCtx.events.map(e => formatCalendarEventPromptLine(e)).filter(Boolean);
+          const lines = calCtx.events
+            .map(e => resolveRandomMacros(formatCalendarEventPromptLine(e), { seed: `${timeInfo?.date || ''}_${e.id || e.name}` }))
+            .filter(Boolean);
           if (lines.length) calText = `[日历线索：\n${lines.join('\n')}\n]`;
         }
       } catch {}

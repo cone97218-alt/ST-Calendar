@@ -17,6 +17,22 @@ const PROMPT_SCHEDULE_DEDUCE = `[日程推演助手]
 - 输出要求: 只输出合法的 JSON 格式，不要输出任何其他多余文本。
 - JSON 格式: {"schedules":[{"title":"日程事项名称","month":数字月份,"day":数字日期,"days":1,"time":"如 上午 10:00 / 晚上","location":"地点或空","note":"事项简短说明"}]}`;
 
+const PROMPT_WORKDAY_DEDUCE = `[角色作息推演助手]
+- 功能: 根据角色卡设定、职业身份、世界观与近期剧情，推演符合角色生活节奏的工作日/休息日与24小时分时段作息提示词。
+- 规则:
+  - workdays 为一周中的工作日数字数组（周一=1...周六=6，周日=0；如单休/双休/轮班/修仙闭关等请贴合设定）。
+  - workdayPrompt 与 holidayPrompt 为全天基础提示（各40~80字），供模型感知角色忙闲与氛围。
+  - timeSlots 为 2~4 个典型时段（dayType 取 "all" / "workday" / "holiday"，startTime 与 endTime 为 "HH:MM"），prompt 可自然融入 {{random:选项1,选项2}} 增添变化。
+- 输出要求: 只输出合法的 JSON 格式，不要输出任何其他多余文本。
+- JSON 格式: {"workdays":[1,2,3,4,5],"holidayOverlapStrategy":"festival_overrides","workdayPrompt":"工作日整体状态提示","holidayPrompt":"休息日或节假日整体状态提示","timeSlots":[{"dayType":"workday","startTime":"09:00","endTime":"18:00","prompt":"该时段角色通常在做的事与可联系程度"}]}`;
+
+const PROMPT_WEATHER_DEDUCE = `[环境天气推演助手]
+- 功能: 结合世界观时代（现代/古代/末日/奇幻）、当前剧情日期、所在地点与剧情氛围，推演一段沉浸感强的当日天气与环境描写。
+- type 必须从以下枚举中选一个: sunny, partly_cloudy, cloudy, overcast, light_rain, moderate_rain, heavy_rain, thunderstorm, light_snow, heavy_snow, sunny_hot, foggy。
+- temp 为合理整数摄氏度；extreme 表示是否属于极端天气（true/false）；prompt 为 30~80 字的环境气象提示词（可酌情结合 {{random:细节A,细节B}} 随机微调氛围）。
+- 输出要求: 只输出合法的 JSON 格式，不要输出任何其他多余文本。
+- JSON 格式: {"type":"light_rain","cn":"小雨","temp":16,"extreme":false,"prompt":"细雨淅沥，青石板泛着湿润微光，空气中透着微凉草木气息。"}`;
+
 function normalizeBaseUrl(url) {
   let u = String(url || '').trim().replace(/\/+$/, '');
   if (!u) return '';
@@ -308,6 +324,8 @@ function createCalendarAiService({ store }) {
     getDefaultPrompts: () => ({
       festival: PROMPT_FESTIVAL_CONCEIVE,
       schedule: PROMPT_SCHEDULE_DEDUCE,
+      workday: PROMPT_WORKDAY_DEDUCE,
+      weather: PROMPT_WEATHER_DEDUCE,
     }),
     async fetchModels(url, apiKey) {
       const ctx = getStContext();
@@ -421,6 +439,77 @@ function createCalendarAiService({ store }) {
         days: Math.max(1, Number(item.days) || 1),
         selected: true,
       }));
+    },
+    async deduceWorkday({ note = '' } = {}) {
+      const storyCtx = gatherStoryContext();
+      const userParts = [
+        storyCtx.charDesc ? `【角色与背景】\n${storyCtx.charDesc}` : '',
+        storyCtx.bbsHistory ? `【柏宝书剧情记忆】\n${storyCtx.bbsHistory}` : '',
+        storyCtx.recentFloors ? `【近期剧情】\n${storyCtx.recentFloors}` : '',
+        note ? `【用户补充要求】${note}` : '',
+        '请根据上述信息推演一套贴合角色身份的工作日/节假日与24小时分时段作息配置，只返回 JSON。',
+      ].filter(Boolean).join('\n\n');
+
+      const customSys = String(store.getGlobal().aiConfig?.prompts?.workday || '').trim();
+      const reply = await requestCompletion([
+        { role: 'system', content: customSys || PROMPT_WORKDAY_DEDUCE },
+        { role: 'user', content: userParts },
+      ]);
+      const parsed = parseAiJsonObject(reply);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const workdays = Array.isArray(parsed.workdays)
+        ? parsed.workdays.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6)
+        : [1, 2, 3, 4, 5];
+      const timeSlots = Array.isArray(parsed.timeSlots)
+        ? parsed.timeSlots.slice(0, 8).map(s => ({
+            dayType: String(s?.dayType || 'all'),
+            startTime: /^\d{2}:\d{2}$/.test(String(s?.startTime || '')) ? String(s.startTime) : '09:00',
+            endTime: /^\d{2}:\d{2}$/.test(String(s?.endTime || '')) ? String(s.endTime) : '18:00',
+            prompt: String(s?.prompt || '').trim(),
+          })).filter(s => s.prompt)
+        : [];
+      return {
+        enabled: true,
+        workdays: workdays.length ? workdays : [1, 2, 3, 4, 5],
+        holidayOverlapStrategy: parsed.holidayOverlapStrategy === 'overlap' ? 'overlap' : 'festival_overrides',
+        workdayPrompt: String(parsed.workdayPrompt || '').trim(),
+        holidayPrompt: String(parsed.holidayPrompt || '').trim(),
+        timeSlots,
+      };
+    },
+    async deduceWeather({ mood = '' } = {}) {
+      const msgs = getChatMessages();
+      const timeInfo = readPhoneTime(msgs);
+      const locInfo = resolveStoryLocation(msgs);
+      const calState = store.getCurrentCalendar();
+      const loc = locInfo.location || calState.weatherConfig?.defaultCity || '未指定';
+      const era = calState.weatherConfig?.worldEra || 'auto';
+      const storyCtx = gatherStoryContext();
+      const userParts = [
+        storyCtx.charDesc ? `【角色与背景】\n${storyCtx.charDesc}` : '',
+        storyCtx.recentFloors ? `【近期剧情】\n${storyCtx.recentFloors}` : '',
+        `【当前时间】${[timeInfo?.date, timeInfo?.weekday, timeInfo?.time].filter(Boolean).join(' ') || '未知'}`,
+        `【当前地点】${loc}（文风设定：${era}）`,
+        mood ? `【氛围/天气偏好】${mood}` : '',
+        '请推演今日最契合剧情与地点的天气及环境提示词，只返回 JSON。',
+      ].filter(Boolean).join('\n\n');
+
+      const customSys = String(store.getGlobal().aiConfig?.prompts?.weather || '').trim();
+      const reply = await requestCompletion([
+        { role: 'system', content: customSys || PROMPT_WEATHER_DEDUCE },
+        { role: 'user', content: userParts },
+      ]);
+      const parsed = parseAiJsonObject(reply);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const validTypes = new Set(['sunny', 'partly_cloudy', 'cloudy', 'overcast', 'light_rain', 'moderate_rain', 'heavy_rain', 'thunderstorm', 'light_snow', 'heavy_snow', 'sunny_hot', 'foggy']);
+      const type = validTypes.has(String(parsed.type)) ? String(parsed.type) : 'cloudy';
+      return {
+        type,
+        cn: String(parsed.cn || '多云').trim().slice(0, 12),
+        temp: Number.isFinite(Number(parsed.temp)) ? Math.round(Number(parsed.temp)) : 20,
+        extreme: Boolean(parsed.extreme),
+        customPrompt: String(parsed.prompt || '').trim(),
+      };
     },
   };
 }

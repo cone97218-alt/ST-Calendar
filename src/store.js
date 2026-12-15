@@ -65,6 +65,8 @@ function defaultGlobalState() {
       prompts: {
         festival: '',
         schedule: '',
+        workday: '',
+        weather: '',
       },
     },
     injectConfig: {

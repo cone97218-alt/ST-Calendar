@@ -25,13 +25,18 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     settingsTab: 'api', // 'api' | 'weather' | 'workday' | 'presets' | 'custom'
     selectedChannelKey: null, // 本地临时选中状态，控制自定义 API 折叠展开
     aiOpen: false,
-    aiTab: 'festivals', // 'festivals' | 'schedules' | 'prompts'
+    aiTab: 'festivals', // 'festivals' | 'schedules' | 'workday' | 'weather' | 'prompts'
+    aiPromptKey: 'festival', // 'festival' | 'schedule' | 'workday' | 'weather'
     aiSetting: '',
     aiCount: 3,
     aiDays: 3,
     aiFocus: '全部',
+    aiWorkdayNote: '',
+    aiWeatherMood: '',
     aiFestivals: [],
     aiSchedules: [],
+    aiWorkdayResult: null,
+    aiWeatherResult: null,
     aiBusy: false,
     weatherModalOpen: false,
     previewOpen: false,
@@ -247,6 +252,10 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
             <button type="button" class="stc-btn stc-btn-sm" data-action="lock-weather" data-date="${escapeHtml(tKey)}">锁定</button>
           </div>
         `}
+
+        <hr class="stc-divider">
+        <label class="stc-label" for="stc-we-template">自定义天气模板（可选，支持 {{random:A,B}}、{{weather}}、{{temp}}、{{location}}）</label>
+        <textarea id="stc-we-template" class="stc-textarea" rows="2" placeholder="留空使用默认描述，例：{{location}}今日{{weather}}（{{temp}}），{{random:微风拂面,空气微潮,光影斑驳}}。">${escapeHtml(weatherConfig.customTemplate || '')}</textarea>
 
         <hr class="stc-divider">
         <label class="stc-label">古地名映射（古地名 → 现代城市）</label>
@@ -515,17 +524,71 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           </div>
         ` : ''}
       `;
-    } else {
+    } else if (tab === 'workday') {
+      const wr = ui.aiWorkdayResult;
+      const dayNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
       bodyHtml = `
-        <div class="stc-hint" style="margin-bottom:6px;">留空将自动使用内置默认提示词（需保持 JSON 输出格式）。</div>
-        <label class="stc-label" for="stc-prompt-festival">节日构想提示词</label>
-        <textarea id="stc-prompt-festival" class="stc-textarea" rows="6">${escapeHtml(savedPrompts.festival || defaults.festival)}</textarea>
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <span class="stc-hint">渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong></span>
+          <button type="button" class="stc-icon-btn is-sm" data-action="jump-api-settings" title="切换副 API">${uiIcon('tuning')}</button>
+        </div>
+        <label class="stc-label" for="stc-ai-workday-note">角色职业 / 作息偏好（可选）</label>
+        <input id="stc-ai-workday-note" class="stc-input" type="text" placeholder="如：夜班医生 / 高中生 / 宗门弟子" value="${escapeHtml(ui.aiWorkdayNote)}" maxlength="120">
+        <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-workday" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '推演作息'}</button>
+        ${wr ? `
+          <div class="stc-card" style="margin-top:10px; font-size:12.5px;">
+            <div style="margin-bottom:6px;"><strong>工作日：</strong>${escapeHtml((wr.workdays || []).map(d => dayNames[d] || d).join('、'))}</div>
+            ${wr.workdayPrompt ? `<div class="stc-hint" style="margin-bottom:4px;">工作日：${escapeHtml(wr.workdayPrompt)}</div>` : ''}
+            ${wr.holidayPrompt ? `<div class="stc-hint" style="margin-bottom:6px;">节假日：${escapeHtml(wr.holidayPrompt)}</div>` : ''}
+            ${(wr.timeSlots || []).map(s => `
+              <div style="padding:5px 7px; border-radius:7px; background:var(--stc-surface-2); margin-top:5px;">
+                <div><strong>${escapeHtml(s.startTime)}-${escapeHtml(s.endTime)}</strong> <span class="stc-tag">${escapeHtml(s.dayType)}</span></div>
+                <div class="stc-hint">${escapeHtml(s.prompt)}</div>
+              </div>
+            `).join('')}
+            <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-workday">应用到作息设置</button>
+          </div>
+        ` : ''}
+      `;
+    } else if (tab === 'weather') {
+      const we = ui.aiWeatherResult;
+      bodyHtml = `
+        <div class="stc-row-flex" style="margin-bottom:8px;">
+          <span class="stc-hint">渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong></span>
+          <button type="button" class="stc-icon-btn is-sm" data-action="jump-api-settings" title="切换副 API">${uiIcon('tuning')}</button>
+        </div>
+        <label class="stc-label" for="stc-ai-weather-mood">剧情氛围 / 天气倾向（可选）</label>
+        <input id="stc-ai-weather-mood" class="stc-input" type="text" placeholder="如：山雨欲来 / 末日酸雨 / 浪漫初雪" value="${escapeHtml(ui.aiWeatherMood)}" maxlength="120">
+        <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="run-ai-weather" ${ui.aiBusy ? 'disabled' : ''}>${ui.aiBusy ? '推演中...' : '推演今日天气'}</button>
+        ${we ? `
+          <div class="stc-card" style="margin-top:10px; font-size:12.5px;">
+            <div class="stc-row-flex" style="margin-bottom:6px;">
+              <span style="display:inline-flex; align-items:center; gap:6px; font-weight:600;">${weatherSvgIcon(we.type)} ${escapeHtml(we.cn)} ${we.temp}°C</span>
+              ${we.extreme ? '<span class="stc-tag" style="color:var(--stc-danger);">极端</span>' : ''}
+            </div>
+            ${we.customPrompt ? `<div class="stc-hint" style="line-height:1.5;">${escapeHtml(we.customPrompt)}</div>` : ''}
+            <button type="button" class="stc-btn stc-btn-primary" style="width:100%; margin-top:10px;" data-action="apply-ai-weather">锁定为当前日期天气</button>
+          </div>
+        ` : ''}
+      `;
+    } else {
+      const pKey = ui.aiPromptKey || 'festival';
+      const curPromptVal = savedPrompts[pKey] || defaults[pKey] || '';
+      bodyHtml = `
+        <div class="stc-hint" style="margin-bottom:6px;">支持在提示词中引导模型使用 {{random:A,B}} 宏；留空将恢复内置默认。</div>
+        <label class="stc-label" for="stc-prompt-select">选择要编辑的提示词</label>
+        <select id="stc-prompt-select" class="stc-select">
+          <option value="festival" ${pKey === 'festival' ? 'selected' : ''}>节日构想提示词</option>
+          <option value="schedule" ${pKey === 'schedule' ? 'selected' : ''}>日程推演提示词</option>
+          <option value="workday" ${pKey === 'workday' ? 'selected' : ''}>作息推演提示词</option>
+          <option value="weather" ${pKey === 'weather' ? 'selected' : ''}>天气推演提示词</option>
+        </select>
 
-        <label class="stc-label" for="stc-prompt-schedule">日程推演提示词</label>
-        <textarea id="stc-prompt-schedule" class="stc-textarea" rows="6">${escapeHtml(savedPrompts.schedule || defaults.schedule)}</textarea>
+        <label class="stc-label" for="stc-prompt-editor">提示词内容</label>
+        <textarea id="stc-prompt-editor" class="stc-textarea" rows="10">${escapeHtml(curPromptVal)}</textarea>
 
         <div class="stc-row-flex" style="margin-top:12px;">
-          <button type="button" class="stc-btn stc-btn-sm" data-action="reset-ai-prompts">恢复默认</button>
+          <button type="button" class="stc-btn stc-btn-sm" data-action="reset-ai-prompts">恢复当前默认</button>
           <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-ai-prompts">保存</button>
         </div>
       `;
@@ -538,6 +601,8 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
             <div class="stc-tabs">
               <button type="button" class="stc-tab${tab === 'festivals' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="festivals">节日</button>
               <button type="button" class="stc-tab${tab === 'schedules' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="schedules">日程</button>
+              <button type="button" class="stc-tab${tab === 'workday' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="workday">作息</button>
+              <button type="button" class="stc-tab${tab === 'weather' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="weather">天气</button>
               <button type="button" class="stc-tab${tab === 'prompts' ? ' is-active' : ''}" data-action="switch-ai-tab" data-tab="prompts">提示词</button>
             </div>
             <button type="button" class="stc-icon-btn is-sm" data-action="close-ai" title="关闭">${uiIcon('close')}</button>
@@ -1049,15 +1114,16 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       }
 
       if (action === 'save-ai-prompts') {
-        const festival = root.querySelector('#stc-prompt-festival')?.value?.trim() || '';
-        const schedule = root.querySelector('#stc-prompt-schedule')?.value?.trim() || '';
-        await store.updateAiConfig({ prompts: { festival, schedule } });
+        const key = ui.aiPromptKey || 'festival';
+        const val = root.querySelector('#stc-prompt-editor')?.value?.trim() || '';
+        await store.updateAiConfig({ prompts: { [key]: val } });
         notify('success', '提示词已保存');
         render();
         return;
       }
       if (action === 'reset-ai-prompts') {
-        await store.updateAiConfig({ prompts: { festival: '', schedule: '' } });
+        const key = ui.aiPromptKey || 'festival';
+        await store.updateAiConfig({ prompts: { [key]: '' } });
         notify('success', '已恢复默认提示词');
         render();
         return;
@@ -1070,6 +1136,7 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
           defaultCity: root.querySelector('#stc-we-city')?.value?.trim() || '北京',
           continuity: Math.min(100, Math.max(0, Number(root.querySelector('#stc-we-continuity')?.value ?? 80))),
           solarTermsEnabled: Boolean(root.querySelector('#stc-we-solar')?.checked),
+          customTemplate: root.querySelector('#stc-we-template')?.value?.trim() || '',
         });
         injector.syncPrompts();
         notify('success', '天气配置已保存');
@@ -1271,6 +1338,57 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
         render();
         return;
       }
+      if (action === 'run-ai-workday') {
+        ui.aiWorkdayNote = root.querySelector('#stc-ai-workday-note')?.value || '';
+        ui.aiBusy = true;
+        render();
+        try {
+          ui.aiWorkdayResult = await aiService.deduceWorkday({ note: ui.aiWorkdayNote });
+          if (!ui.aiWorkdayResult) notify('warning', 'AI 未返回有效作息 JSON');
+        } finally {
+          ui.aiBusy = false;
+          render();
+        }
+        return;
+      }
+      if (action === 'apply-ai-workday') {
+        if (!ui.aiWorkdayResult) return;
+        await store.updateWorkdayConfig(ui.aiWorkdayResult);
+        injector.syncPrompts();
+        ui.aiWorkdayResult = null;
+        ui.aiOpen = false;
+        notify('success', '作息配置已应用');
+        render();
+        return;
+      }
+      if (action === 'run-ai-weather') {
+        ui.aiWeatherMood = root.querySelector('#stc-ai-weather-mood')?.value || '';
+        ui.aiBusy = true;
+        render();
+        try {
+          ui.aiWeatherResult = await aiService.deduceWeather({ mood: ui.aiWeatherMood });
+          if (!ui.aiWeatherResult) notify('warning', 'AI 未返回有效天气 JSON');
+        } finally {
+          ui.aiBusy = false;
+          render();
+        }
+        return;
+      }
+      if (action === 'apply-ai-weather') {
+        if (!ui.aiWeatherResult) return;
+        const cal = getActiveMonth();
+        const tDay = ui.selectedDay || cal?.today?.day || 1;
+        const tMonth = cal?.month || 1;
+        const tYear = cal?.year || new Date().getFullYear();
+        const dateKey = `${tYear}-${String(tMonth).padStart(2, '0')}-${String(tDay).padStart(2, '0')}`;
+        await store.lockWeather(dateKey, ui.aiWeatherResult);
+        injector.syncPrompts();
+        ui.aiWeatherResult = null;
+        ui.aiOpen = false;
+        notify('success', `已锁定 ${dateKey} 天气`);
+        render();
+        return;
+      }
     } catch (err) {
       notify('error', err?.message || String(err));
     }
@@ -1290,6 +1408,11 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     }
     if (e.target.id === 'stc-ai-channel') {
       ui.selectedChannelKey = e.target.value;
+      render();
+      return;
+    }
+    if (e.target.id === 'stc-prompt-select') {
+      ui.aiPromptKey = e.target.value || 'festival';
       render();
     }
   }, { signal: rootAbort.signal });

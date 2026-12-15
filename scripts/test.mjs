@@ -275,13 +275,19 @@ async function runTests() {
   await new Promise(r => setTimeout(r, 20));
   assert.ok(root.innerHTML.includes('id="stc-custom-api-box"'), '选择「自定义 API」后应立刻展开配置框');
 
-  // 5. 切回自动并打开 AI 弹窗，检查「提示词」标签页存在
+  // 5. 切回自动并打开 AI 弹窗，检查「提示词」「作息」「天气」标签页
   root.dispatch('click', fakeClick('close-settings'));
   root.dispatch('click', fakeClick('open-ai'));
   root.dispatch('click', fakeClick('switch-ai-tab', { tab: 'prompts' }));
   await new Promise(r => setTimeout(r, 20));
-  assert.ok(root.innerHTML.includes('id="stc-prompt-festival"'), 'AI 弹窗应包含可编辑的节日构想提示词');
-  assert.ok(root.innerHTML.includes('id="stc-prompt-schedule"'), 'AI 弹窗应包含可编辑的日程推演提示词');
+  assert.ok(root.innerHTML.includes('id="stc-prompt-select"'), 'AI 弹窗应包含四合一提示词选择器');
+  assert.ok(root.innerHTML.includes('id="stc-prompt-editor"'), 'AI 弹窗应包含提示词编辑框');
+  root.dispatch('click', fakeClick('switch-ai-tab', { tab: 'workday' }));
+  await new Promise(r => setTimeout(r, 15));
+  assert.ok(root.innerHTML.includes('run-ai-workday'), 'AI 弹窗应支持作息推演');
+  root.dispatch('click', fakeClick('switch-ai-tab', { tab: 'weather' }));
+  await new Promise(r => setTimeout(r, 15));
+  assert.ok(root.innerHTML.includes('run-ai-weather'), 'AI 弹窗应支持天气推演');
 
   // 5.5 测试运行 AI 节日构想（通过柏宝书副 API 渠道）
   root.dispatch('click', fakeClick('switch-ai-tab', { tab: 'festivals' }));

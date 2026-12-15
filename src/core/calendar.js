@@ -199,11 +199,18 @@ function buildWeatherInfo({ calendar, weatherConfig, today, messages, timeInfo }
     : null;
   if (solarTerm) weather.solarTerm = solarTerm;
 
-  weather.prompt = formatWeatherPrompt(weather, {
+  let basePrompt = formatWeatherPrompt(weather, {
     worldEra: era,
     timeStr: timeInfo?.time || '',
     solarTerm,
   });
+  if (manual?.customPrompt) {
+    basePrompt = resolveRandomMacros(manual.customPrompt, { seed: `${dateKey}_${loc}` });
+  } else if (weatherConfig.customTemplate && String(weatherConfig.customTemplate).trim()) {
+    const customOut = renderWeatherCustomTemplate(weatherConfig.customTemplate, weather, { seed: `${dateKey}_${loc}` });
+    if (customOut) basePrompt = customOut;
+  }
+  weather.prompt = resolveRandomMacros(basePrompt, { seed: `${dateKey}_${loc}` });
 
   return weather;
 }
@@ -302,7 +309,11 @@ function createCalendarReader({ store }) {
       const desc = calState.descriptor || {};
       const calendar = { ...defaultGregorianCalendar(), ...desc };
       const festivals = mergeItems(calState).filter(it => it?.type === 'festival');
-      return resolveWorkdayHolidayPrompt(timeInfo, calendar, workdayConfig, festivals);
+      const res = resolveWorkdayHolidayPrompt(timeInfo, calendar, workdayConfig, festivals);
+      if (res?.prompt) {
+        res.prompt = resolveRandomMacros(res.prompt, { seed: `${timeInfo?.date || ''}_${timeInfo?.time || ''}` });
+      }
+      return res;
     },
     weatherPrompt(messages = null) {
       const calState = store.getCurrentCalendar();

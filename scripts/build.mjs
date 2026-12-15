@@ -12,6 +12,7 @@ const MODULE_ORDER = [
   'src/constants.js',
   'src/host.js',
   'src/core/time.js',
+  'src/core/macros.js',
   'src/core/weather.js',
   'src/core/calendar-engine.js',
   'src/core/calendar-presets.js',
