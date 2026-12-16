@@ -261,27 +261,8 @@ export function parseDateString(rawDate, rawWeekday = '', calendar = null) {
   return null;
 }
 
-// 仅保留永远固定阳历日期的节日；所有农历与浮动日期节日（如母亲节、父亲节、春节、中秋等）均由 lunar.js 按年份实时计算
-export const BUILTIN_FESTIVALS = [
-  { id: 'builtin:new-year', name: '元旦', type: 'festival', month: 1, day: 1, days: 1, note: '新年第一天' },
-  { id: 'builtin:valentine', name: '情人节', type: 'festival', month: 2, day: 14, days: 1, note: '' },
-  { id: 'builtin:womens-day', name: '妇女节', type: 'festival', month: 3, day: 8, days: 1, note: '' },
-  { id: 'builtin:arbor-day', name: '植树节', type: 'festival', month: 3, day: 12, days: 1, note: '' },
-  { id: 'builtin:white-day', name: '白色情人节', type: 'festival', month: 3, day: 14, days: 1, note: '' },
-  { id: 'builtin:april-fools', name: '愚人节', type: 'festival', month: 4, day: 1, days: 1, note: '' },
-  { id: 'builtin:labor-day', name: '劳动节', type: 'festival', month: 5, day: 1, days: 3, note: '' },
-  { id: 'builtin:youth-day', name: '青年节', type: 'festival', month: 5, day: 4, days: 1, note: '' },
-  { id: 'builtin:520', name: '520', type: 'festival', month: 5, day: 20, days: 1, note: '' },
-  { id: 'builtin:childrens-day', name: '儿童节', type: 'festival', month: 6, day: 1, days: 1, note: '' },
-  { id: 'builtin:army-day', name: '建军节', type: 'festival', month: 8, day: 1, days: 1, note: '' },
-  { id: 'builtin:teachers-day', name: '教师节', type: 'festival', month: 9, day: 10, days: 1, note: '' },
-  { id: 'builtin:national-day', name: '国庆节', type: 'festival', month: 10, day: 1, days: 3, note: '' },
-  { id: 'builtin:halloween', name: '万圣夜', type: 'festival', month: 10, day: 31, days: 1, note: '' },
-  { id: 'builtin:singles-day', name: '双十一', type: 'festival', month: 11, day: 11, days: 1, note: '' },
-  { id: 'builtin:christmas-eve', name: '平安夜', type: 'festival', month: 12, day: 24, days: 1, note: '' },
-  { id: 'builtin:christmas', name: '圣诞节', type: 'festival', month: 12, day: 25, days: 1, note: '' },
-  { id: 'builtin:nye', name: '跨年夜', type: 'festival', month: 12, day: 31, days: 1, note: '' },
-];
+// 节假日统一由 date-holidays 单一数据源（world-holidays-data.js）提供，此处不再硬编码
+export const BUILTIN_FESTIVALS = [];
 
 export function isValidDay(date, cal) {
   if (!date || !cal || !Array.isArray(cal.months)) return false;

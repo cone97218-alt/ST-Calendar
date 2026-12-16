@@ -216,23 +216,17 @@ function buildWeatherInfo({ calendar, weatherConfig, today, messages, timeInfo }
 }
 
 function createCalendarReader({ store }) {
-  function buildDynamicBuiltins(year) {
-    const dyn = typeof computeDynamicCnFestivals === 'function' ? computeDynamicCnFestivals(year) : [];
-    const seenName = new Set();
-    const out = [];
-    for (const item of [...BUILTIN_FESTIVALS, ...dyn]) {
-      const nKey = String(item.name || '').trim().toLowerCase();
-      if (!nKey || seenName.has(nKey)) continue;
-      seenName.add(nKey);
-      out.push(item);
-    }
-    return out;
+  function buildDefaultCountryHolidays(calState) {
+    const country = String(calState?.descriptor?.country || 'CN').toUpperCase();
+    if (country.startsWith('CUSTOM')) return [];
+    const preset = typeof getCountryPreset === 'function' ? getCountryPreset(country) : null;
+    return Array.isArray(preset?.items) ? preset.items.map(it => ({ ...it, id: `builtin:${it.id}` })) : [];
   }
 
-  function mergeItems(calState, year = new Date().getFullYear()) {
+  function mergeItems(calState) {
     const disableBuiltin = Boolean(calState?.descriptor?.disableBuiltinFestivals || calState?.disableBuiltin);
     const customItems = Array.isArray(calState?.items) ? calState.items : [];
-    const builtins = disableBuiltin ? [] : buildDynamicBuiltins(year);
+    const builtins = disableBuiltin ? [] : buildDefaultCountryHolidays(calState);
 
     const uniqueCustom = [];
     const seenCustom = new Set();

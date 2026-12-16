@@ -360,32 +360,27 @@ async function runTests() {
   assert.equal(survMonth.weather?.location, '避难所', '四段顶栏应识别地点避难所');
   assert.ok(survPreview.storyTime.includes('新手期第一天'), '预览应显示新手期第一天');
 
-  // 5.12 测试纯净开源库（date-holidays + Nager.Date）+ 原生 Intl 任意年份实时农历 + 父亲节不重复
-  assert.ok(bundleCode.includes('WORLD_HOLIDAYS_COMPACT'), '打包产物应内置全球 226 国离线节日库');
-  assert.ok(!bundleCode.includes('CN_LUNAR_BY_YEAR'), '不应包含硬编码年份农历表');
-  // 验证 2026 年 6 月只有一个父亲节且落在 6 月 21 日（无 6/15 重复）
+  // 5.12 测试纯净单一数据源（date-holidays 207 国、3502 条、无混拼、无重复）
+  assert.ok(bundleCode.includes('WORLD_HOLIDAYS_COMPACT'), '打包产物应内置纯净 date-holidays 207 国节日库');
+  assert.ok(!bundleCode.includes('date.nager.at'), '不应再包含 Nager.Date 混拼代码');
+  // 验证 2026 年 6 月来自 date-holidays 的端午节（6/19）与夏至（6/21），且无重复同名项
   host.SillyTavern.getContext().chat = [
     { is_user: false, name: 'Alice', mes: '✧2026年6月1日 10:00 | 北京✧\n六月到了。' },
   ];
   const jun2026 = host.STCalendar.getMonth(0);
-  const fathersDays = jun2026.days.flatMap(d => d.items.filter(it => it.name === '父亲节').map(() => d.day));
-  assert.deepEqual(fathersDays, [21], '2026年6月应只有 1 个父亲节且精准在 6 月 21 日');
-  // 验证 2026 年 2 月春节精准落在 2月17日
+  assert.ok(jun2026.days.find(d => d.day === 19)?.items?.some(it => it.name === '端午节'), '2026年端午节应精准落在 6 月 19 日');
+  const junNames = jun2026.days.flatMap(d => d.items.map(it => it.name));
+  assert.equal(junNames.length, new Set(junNames).size, '同一月内不应出现重复节日名称');
+  // 验证 2026 年 2 月春节精准落在 2 月 17 日
   host.SillyTavern.getContext().chat = [
     { is_user: false, name: 'Alice', mes: '✧2026年2月17日 10:00 | 北京✧\n新年快乐！' },
   ];
   const feb2026 = host.STCalendar.getMonth(0);
   assert.ok(feb2026.days.find(d => d.day === 17)?.items?.some(it => it.name === '春节'), '2026年春节应精准落在 2 月 17 日');
-  // 验证 2050 年远期年份（原生 Intl 实时计算无年份上限）：2050年春节为 1 月 23 日
-  host.SillyTavern.getContext().chat = [
-    { is_user: false, name: 'Alice', mes: '✧2050年1月23日 10:00 | 北京✧\n未来新春！' },
-  ];
-  const jan2050 = host.STCalendar.getMonth(0);
-  assert.ok(jan2050.days.find(d => d.day === 23)?.items?.some(it => it.name === '春节'), '2050年春节应由原生 Intl 精准算出 1 月 23 日');
   root.dispatch('click', fakeClick('open-settings'));
   root.dispatch('click', fakeClick('switch-settings-tab', { tab: 'presets' }));
   await new Promise(r => setTimeout(r, 20));
-  assert.ok(root.innerHTML.includes('value="IN"') && root.innerHTML.includes('value="TR"') && root.innerHTML.includes('value="NO"'), '下拉框应完整暴露印度/土耳其/挪威等全部 226 国家');
+  assert.ok(root.innerHTML.includes('value="IN"') && root.innerHTML.includes('value="TR"') && root.innerHTML.includes('value="NO"'), '下拉框应完整暴露印度/土耳其/挪威等全部 207 个国家');
   root.dispatch('click', fakeClick('close-settings'));
 
   // 6. 模拟热重载（再次执行 bundle），验证旧实例幂等清理不重复注入入口

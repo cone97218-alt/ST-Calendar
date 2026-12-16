@@ -1,4 +1,4 @@
-// 全球 226 个国家/地区纯净开源节假日预设（直接基于 date-holidays + Nager.Date，无硬编码重复节日）
+// 全球 207 个国家/地区纯净单一数据源预设（唯一来源：commenthol/date-holidays，无混拼、无硬编码）
 
 export const POPULAR_COUNTRIES = [
   { code: 'CN', name: '中国', en: 'China', era: '', weekdays: ['一', '二', '三', '四', '五', '六', '日'] },
@@ -63,83 +63,28 @@ export function findCountryInfo(countryCode) {
   return ALL_NAGER_COUNTRIES.find(c => c.code === alias) || { code: alias, name: alias, en: alias, era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] };
 }
 
-function getOfflineWorldHolidays(countryCode) {
-  const code = String(countryCode || '').toUpperCase();
+function getPureDateHolidays(countryCode) {
+  const code = String(countryCode || 'CN').toUpperCase();
   const raw = (typeof WORLD_HOLIDAYS_COMPACT !== 'undefined' && WORLD_HOLIDAYS_COMPACT?.[code]) || [];
-  const seenName = new Set();
-  const list = [];
-  for (let idx = 0; idx < raw.length; idx++) {
-    const tuple = raw[idx];
-    const name = String(tuple[2] || '').trim();
-    const month = Number(tuple[0]) || 1;
-    const day = Number(tuple[1]) || 1;
-    if (!name) continue;
-    const norm = name.toLowerCase();
-    if (seenName.has(norm)) continue;
-    seenName.add(norm);
-    list.push({
-      id: `world:${code.toLowerCase()}-${month}-${day}-${idx}`,
-      name,
-      type: 'festival',
-      month,
-      day,
-      days: 1,
-      note: tuple[3] ? String(tuple[3]).trim() : '',
-    });
-  }
-  return list;
+  return raw.map((tuple, idx) => ({
+    id: `dh:${code.toLowerCase()}-${tuple[0]}-${tuple[1]}-${idx}`,
+    name: String(tuple[2] || '').trim(),
+    type: 'festival',
+    month: Number(tuple[0]) || 1,
+    day: Number(tuple[1]) || 1,
+    days: 1,
+    note: tuple[3] ? String(tuple[3]).trim() : '',
+  })).filter(it => it.name);
 }
 
 export function getCountryPreset(countryCode) {
   const info = findCountryInfo(countryCode);
   return {
     ...info,
-    items: getOfflineWorldHolidays(info.code),
+    items: getPureDateHolidays(info.code),
   };
 }
 
-export async function fetchNagerHolidays(countryCode, year = new Date().getFullYear()) {
-  const code = String(countryCode || 'CN').toUpperCase();
-  if (code === 'CN') {
-    // 中国预设直接使用精准动态计算（固定公历 + 原生 Intl 实时农历 + 浮动节）
-    const dyn = typeof computeDynamicCnFestivals === 'function' ? computeDynamicCnFestivals(year) : [];
-    const seen = new Set();
-    return [...BUILTIN_FESTIVALS, ...dyn].filter(it => {
-      const k = String(it.name || '').trim().toLowerCase();
-      if (!k || seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    });
-  }
-
-  const offline = getOfflineWorldHolidays(code);
-  if (offline.length) {
-    return offline;
-  }
-
-  try {
-    const res = await hostFetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/${code}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data) && data.length) {
-        return data.map((item, idx) => {
-          const parts = String(item.date || '').split('-');
-          const month = Number(parts[1]) || 1;
-          const day = Number(parts[2]) || 1;
-          const name = String(item.localName || item.name || '').trim();
-          const note = item.name && item.name !== item.localName ? String(item.name).trim() : '';
-          return {
-            id: `nager:${code.toLowerCase()}-${month}-${day}-${idx}`,
-            name,
-            type: 'festival',
-            month,
-            day,
-            days: 1,
-            note,
-          };
-        });
-      }
-    }
-  } catch {}
-  return [];
+export async function fetchNagerHolidays(countryCode) {
+  return getPureDateHolidays(countryCode);
 }
