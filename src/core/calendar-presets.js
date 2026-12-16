@@ -26,75 +26,38 @@ export const POPULAR_COUNTRIES = [
   { code: 'GR', name: '希腊', en: 'Greece', era: '', weekdays: ['Δευ', 'Τρί', 'Τετ', 'Πέμ', 'Παρ', 'Σάβ', 'Κυρ'] },
   { code: 'IE', name: '爱尔兰', en: 'Ireland', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
   { code: 'NZ', name: '新西兰', en: 'New Zealand', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'IN', name: '印度', en: 'India', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'MY', name: '马来西亚', en: 'Malaysia', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'AE', name: '阿联酋', en: 'United Arab Emirates', era: '', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+  { code: 'SA', name: '沙特阿拉伯', en: 'Saudi Arabia', era: '', weekdays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] },
+  { code: 'IL', name: '以色列', en: 'Israel', era: '', weekdays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] },
 ];
 
-export const ALL_NAGER_COUNTRIES = [
-  ...POPULAR_COUNTRIES,
-  { code: 'AD', name: '安道尔', en: 'Andorra' },
-  { code: 'AG', name: '安提瓜和巴布达', en: 'Antigua and Barbuda' },
-  { code: 'AI', name: '安圭拉', en: 'Anguilla' },
-  { code: 'AL', name: '阿尔巴尼亚', en: 'Albania' },
-  { code: 'AM', name: '亚美尼亚', en: 'Armenia' },
-  { code: 'AO', name: '安哥拉', en: 'Angola' },
-  { code: 'AR', name: '阿根廷', en: 'Argentina' },
-  { code: 'AT', name: '奥地利', en: 'Austria' },
-  { code: 'AW', name: '阿鲁巴', en: 'Aruba' },
-  { code: 'AX', name: '奥兰群岛', en: 'Åland Islands' },
-  { code: 'BA', name: '波黑', en: 'Bosnia and Herzegovina' },
-  { code: 'BB', name: '巴巴多斯', en: 'Barbados' },
-  { code: 'BD', name: '孟加拉国', en: 'Bangladesh' },
-  { code: 'BE', name: '比利时', en: 'Belgium' },
-  { code: 'BF', name: '布基纳法索', en: 'Burkina Faso' },
-  { code: 'BG', name: '保加利亚', en: 'Bulgaria' },
-  { code: 'BH', name: '巴林', en: 'Bahrain' },
-  { code: 'BI', name: '布隆迪', en: 'Burundi' },
-  { code: 'BJ', name: '贝宁', en: 'Benin' },
-  { code: 'BL', name: '圣巴泰勒米', en: 'Saint Barthélemy' },
-  { code: 'BM', name: '百慕大', en: 'Bermuda' },
-  { code: 'BO', name: '玻利维亚', en: 'Bolivia' },
-  { code: 'BQ', name: '荷兰加勒比区', en: 'Caribbean Netherlands' },
-  { code: 'BS', name: '巴哈马', en: 'Bahamas' },
-  { code: 'BW', name: '博茨瓦纳', en: 'Botswana' },
-  { code: 'BY', name: '白俄罗斯', en: 'Belarus' },
-  { code: 'BZ', name: '伯利兹', en: 'Belize' },
-  { code: 'CD', name: '刚果（金）', en: 'DR Congo' },
-  { code: 'CF', name: '中非', en: 'Central African Republic' },
-  { code: 'CG', name: '刚果（布）', en: 'Congo' },
-  { code: 'CL', name: '智利', en: 'Chile' },
-  { code: 'CM', name: '喀麦隆', en: 'Cameroon' },
-  { code: 'CO', name: '哥伦比亚', en: 'Colombia' },
-  { code: 'CR', name: '哥斯达黎加', en: 'Costa Rica' },
-  { code: 'CU', name: '古巴', en: 'Cuba' },
-  { code: 'CV', name: '佛得角', en: 'Cape Verde' },
-  { code: 'CW', name: '库拉索', en: 'Curaçao' },
-  { code: 'CY', name: '塞浦路斯', en: 'Cyprus' },
-  { code: 'CZ', name: '捷克', en: 'Czechia' },
-  { code: 'DK', name: '丹麦', en: 'Denmark' },
-  { code: 'DO', name: '多米尼加', en: 'Dominican Republic' },
-  { code: 'DZ', name: '阿尔及利亚', en: 'Algeria' },
-  { code: 'EC', name: '厄瓜多尔', en: 'Ecuador' },
-  { code: 'EE', name: '爱沙尼亚', en: 'Estonia' },
-  { code: 'FI', name: '芬兰', en: 'Finland' },
-  { code: 'GL', name: '格陵兰', en: 'Greenland' },
-  { code: 'HR', name: '克罗地亚', en: 'Croatia' },
-  { code: 'HU', name: '匈牙利', en: 'Hungary' },
-  { code: 'ID', name: '印度尼西亚', en: 'Indonesia' },
-  { code: 'IS', name: '冰岛', en: 'Iceland' },
-  { code: 'JM', name: '牙买加', en: 'Jamaica' },
-  { code: 'LU', name: '卢森堡', en: 'Luxembourg' },
-  { code: 'MC', name: '摩纳哥', en: 'Monaco' },
-  { code: 'MX', name: '墨西哥', en: 'Mexico' },
-  { code: 'MY', name: '马来西亚', en: 'Malaysia' },
-  { code: 'NO', name: '挪威', en: 'Norway' },
-  { code: 'PE', name: '秘鲁', en: 'Peru' },
-  { code: 'PH', name: '菲律宾', en: 'Philippines' },
-  { code: 'PL', name: '波兰', en: 'Poland' },
-  { code: 'PT', name: '葡萄牙', en: 'Portugal' },
-  { code: 'RO', name: '罗马尼亚', en: 'Romania' },
-  { code: 'RS', name: '塞尔维亚', en: 'Serbia' },
-  { code: 'TR', name: '土耳其', en: 'Türkiye' },
-  { code: 'UA', name: '乌克兰', en: 'Ukraine' },
-  { code: 'ZA', name: '南非', en: 'South Africa' },
+export const ALL_NAGER_COUNTRIES = (() => {
+  const list = [...POPULAR_COUNTRIES];
+  const seen = new Set(list.map(c => c.code));
+  const extraMeta = (typeof WORLD_COUNTRIES_META !== 'undefined' && Array.isArray(WORLD_COUNTRIES_META))
+    ? WORLD_COUNTRIES_META
+    : [];
+  for (const [code, name, en] of extraMeta) {
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    list.push({ code, name: name || code, en: en || code });
+  }
+  return list;
+})();
+
+const GLOBAL_OBSERVANCES = [
+  { id: 'global-valentine', name: '情人节 (Valentine\'s Day)', type: 'festival', month: 2, day: 14, days: 1, note: '' },
+  { id: 'global-womens', name: '国际妇女节', type: 'festival', month: 3, day: 8, days: 1, note: '' },
+  { id: 'global-april-fools', name: '愚人节', type: 'festival', month: 4, day: 1, days: 1, note: '' },
+  { id: 'global-earth-day', name: '世界地球日', type: 'festival', month: 4, day: 22, days: 1, note: '' },
+  { id: 'global-mothers', name: '母亲节', type: 'festival', month: 5, day: 10, days: 1, note: '' },
+  { id: 'global-children', name: '国际儿童节', type: 'festival', month: 6, day: 1, days: 1, note: '' },
+  { id: 'global-fathers', name: '父亲节', type: 'festival', month: 6, day: 21, days: 1, note: '' },
+  { id: 'global-halloween', name: '万圣夜 (Halloween)', type: 'festival', month: 10, day: 31, days: 1, note: '' },
+  { id: 'global-xmas-eve', name: '平安夜', type: 'festival', month: 12, day: 24, days: 1, note: '' },
+  { id: 'global-nye', name: '跨年夜', type: 'festival', month: 12, day: 31, days: 1, note: '' },
 ];
 
 export const BUILTIN_COUNTRY_HOLIDAYS = {
@@ -418,6 +381,57 @@ export const BUILTIN_COUNTRY_HOLIDAYS = {
     { id: 'th-constitution', name: '宪法日', type: 'festival', month: 12, day: 10, days: 1, note: '' },
     { id: 'th-nye', name: '跨年夜', type: 'festival', month: 12, day: 31, days: 1, note: '' },
   ],
+  IN: [
+    { id: 'in-ny', name: '元旦', type: 'festival', month: 1, day: 1, days: 1, note: '' },
+    { id: 'in-pongal', name: '丰收节 (Makar Sankranti / Pongal)', type: 'festival', month: 1, day: 14, days: 1, note: '放风筝与丰收庆典' },
+    { id: 'in-republic', name: '共和国日 (Republic Day)', type: 'festival', month: 1, day: 26, days: 1, note: '新德里阅兵' },
+    { id: 'in-holi', name: '洒红节 (Holi)', type: 'festival', month: 3, day: 4, days: 2, note: '色彩狂欢迎春' },
+    { id: 'in-eid-fitr', name: '开斋节 (Eid al-Fitr)', type: 'festival', month: 3, day: 20, days: 1, note: '' },
+    { id: 'in-independence', name: '印度独立日 (Independence Day)', type: 'festival', month: 8, day: 15, days: 1, note: '' },
+    { id: 'in-ganesh', name: '象头神节 (Ganesh Chaturthi)', type: 'festival', month: 9, day: 14, days: 3, note: '' },
+    { id: 'in-gandhi', name: '甘地诞辰 (Gandhi Jayanti)', type: 'festival', month: 10, day: 2, days: 1, note: '' },
+    { id: 'in-dussehra', name: '十胜节 (Dussehra)', type: 'festival', month: 10, day: 20, days: 1, note: '' },
+    { id: 'in-diwali', name: '排灯节 (Diwali)', type: 'festival', month: 11, day: 8, days: 5, note: '万灯节与烟火' },
+    { id: 'in-xmas', name: '圣诞节', type: 'festival', month: 12, day: 25, days: 1, note: '' },
+  ],
+  MY: [
+    { id: 'my-ny', name: '元旦', type: 'festival', month: 1, day: 1, days: 1, note: '' },
+    { id: 'my-thaipusam', name: '大宝森节 (Thaipusam)', type: 'festival', month: 2, day: 1, days: 1, note: '黑风洞庆典' },
+    { id: 'my-cny', name: '农历新年', type: 'festival', month: 2, day: 17, days: 2, note: '捞生与舞狮' },
+    { id: 'my-raya', name: '开斋节 (Hari Raya Aidilfitri)', type: 'festival', month: 3, day: 20, days: 2, note: '马来新年与开放门户' },
+    { id: 'my-labor', name: '劳动节', type: 'festival', month: 5, day: 1, days: 1, note: '' },
+    { id: 'my-wesak', name: '卫塞节 (Wesak Day)', type: 'festival', month: 5, day: 31, days: 1, note: '' },
+    { id: 'my-haji', name: '哈芝节 (Hari Raya Haji)', type: 'festival', month: 5, day: 27, days: 1, note: '' },
+    { id: 'my-merdeka', name: '国庆日 (Hari Merdeka)', type: 'festival', month: 8, day: 31, days: 1, note: '' },
+    { id: 'my-malaysia-day', name: '马来西亚日 (Malaysia Day)', type: 'festival', month: 9, day: 16, days: 1, note: '' },
+    { id: 'my-deepavali', name: '屠妖节 (Deepavali)', type: 'festival', month: 11, day: 8, days: 1, note: '' },
+    { id: 'my-xmas', name: '圣诞节', type: 'festival', month: 12, day: 25, days: 1, note: '' },
+  ],
+  AE: [
+    { id: 'ae-ny', name: '元旦', type: 'festival', month: 1, day: 1, days: 1, note: '哈利法塔跨年灯光烟火' },
+    { id: 'ae-eid-fitr', name: '开斋节 (Eid al-Fitr)', type: 'festival', month: 3, day: 20, days: 3, note: '' },
+    { id: 'ae-arafat', name: '阿拉法特日', type: 'festival', month: 5, day: 26, days: 1, note: '' },
+    { id: 'ae-eid-adha', name: '宰牲节 (Eid al-Adha)', type: 'festival', month: 5, day: 27, days: 3, note: '' },
+    { id: 'ae-islamic-ny', name: '伊斯兰新年', type: 'festival', month: 6, day: 16, days: 1, note: '' },
+    { id: 'ae-commemoration', name: '烈士纪念日', type: 'festival', month: 12, day: 1, days: 1, note: '' },
+    { id: 'ae-national', name: '阿联酋国庆节 (UAE National Day)', type: 'festival', month: 12, day: 2, days: 2, note: '' },
+  ],
+  SA: [
+    { id: 'sa-founding', name: '建国日 (Founding Day)', type: 'festival', month: 2, day: 22, days: 1, note: '' },
+    { id: 'sa-eid-fitr', name: '开斋节 (Eid al-Fitr)', type: 'festival', month: 3, day: 20, days: 4, note: '' },
+    { id: 'sa-eid-adha', name: '宰牲节 (Eid al-Adha)', type: 'festival', month: 5, day: 27, days: 4, note: '' },
+    { id: 'sa-national', name: '沙特国庆日 (Saudi National Day)', type: 'festival', month: 9, day: 23, days: 1, note: '' },
+  ],
+  IL: [
+    { id: 'il-purim', name: '普珥节 (Purim)', type: 'festival', month: 3, day: 3, days: 1, note: '化妆游行' },
+    { id: 'il-passover', name: '逾越节 (Passover)', type: 'festival', month: 4, day: 2, days: 7, note: '无酵饼与家宴' },
+    { id: 'il-independence', name: '独立日 (Yom Ha\'atzmaut)', type: 'festival', month: 4, day: 22, days: 1, note: '' },
+    { id: 'il-shavuot', name: '五旬节 (Shavuot)', type: 'festival', month: 5, day: 22, days: 1, note: '' },
+    { id: 'il-rosh-hashanah', name: '犹太新年 (Rosh Hashanah)', type: 'festival', month: 9, day: 12, days: 2, note: '苹果蘸蜂蜜' },
+    { id: 'il-yom-kippur', name: '赎罪日 (Yom Kippur)', type: 'festival', month: 9, day: 21, days: 1, note: '' },
+    { id: 'il-sukkot', name: '住棚节 (Sukkot)', type: 'festival', month: 9, day: 26, days: 7, note: '' },
+    { id: 'il-hanukkah', name: '光明节 (Hanukkah)', type: 'festival', month: 12, day: 5, days: 8, note: '点亮九枝烛台' },
+  ],
 };
 
 export function findCountryInfo(countryCode) {
@@ -474,7 +488,8 @@ export function getCountryPreset(countryCode) {
   const info = findCountryInfo(countryCode);
   const localFolk = BUILTIN_COUNTRY_HOLIDAYS[info.code] || [];
   const offlineWorld = getOfflineWorldHolidays(info.code);
-  const items = mergeHolidayLists(localFolk, offlineWorld);
+  const step1 = mergeHolidayLists(localFolk, offlineWorld);
+  const items = mergeHolidayLists(step1, GLOBAL_OBSERVANCES);
   return {
     ...info,
     items: items.length ? items : (BUILTIN_COUNTRY_HOLIDAYS.CN || []),
@@ -488,10 +503,10 @@ export async function fetchNagerHolidays(countryCode, year = new Date().getFullY
     return localFolk;
   }
   const offlineWorld = getOfflineWorldHolidays(code);
-  const offlineMerged = mergeHolidayLists(localFolk, offlineWorld);
-  // 已有完整离线全球 204 国数据时直接 0 延迟返回，不阻塞手机端网络
-  if (offlineMerged.length) {
-    return offlineMerged;
+  const offlineStep1 = mergeHolidayLists(localFolk, offlineWorld);
+  // 已有完整离线全球 204 国数据时直接 0 延迟返回（并补充国际通用流行节日）
+  if (offlineStep1.length) {
+    return mergeHolidayLists(offlineStep1, GLOBAL_OBSERVANCES);
   }
 
   let remoteList = [];

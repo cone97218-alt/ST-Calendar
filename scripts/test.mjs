@@ -360,9 +360,14 @@ async function runTests() {
   assert.equal(survMonth.weather?.location, '避难所', '四段顶栏应识别地点避难所');
   assert.ok(survPreview.storyTime.includes('新手期第一天'), '预览应显示新手期第一天');
 
-  // 5.12 测试全球 204 国离线节假日库已打包生效
+  // 5.12 测试全球 204 国离线节假日库与全量下拉框已打包生效
   assert.ok(bundleCode.includes('WORLD_HOLIDAYS_COMPACT'), '打包产物应内置全球 204 国离线节日库');
-  assert.ok(bundleCode.includes('"FR":') && bundleCode.includes('"KR":') && bundleCode.includes('"BR":') && bundleCode.includes('"SE":'), '应包含法/韩/巴/瑞等全球各国离线数据');
+  assert.ok(bundleCode.includes('WORLD_COUNTRIES_META'), '打包产物应内置全量 204 国中英文元数据');
+  root.dispatch('click', fakeClick('open-settings'));
+  root.dispatch('click', fakeClick('switch-settings-tab', { tab: 'presets' }));
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(root.innerHTML.includes('value="IN"') && root.innerHTML.includes('value="TR"') && root.innerHTML.includes('value="NO"'), '下拉框应完整暴露印度/土耳其/挪威等全部 204 个国家');
+  root.dispatch('click', fakeClick('close-settings'));
 
   // 6. 模拟热重载（再次执行 bundle），验证旧实例幂等清理不重复注入入口
   vm.runInContext(bundleCode, ctx);

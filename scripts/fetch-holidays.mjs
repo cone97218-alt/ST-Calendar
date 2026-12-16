@@ -67,14 +67,24 @@ async function main() {
 
   await Promise.all(workers);
 
+  const zhNames = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
+  const enNames = new Intl.DisplayNames(['en'], { type: 'region' });
   const sortedDb = {};
+  const countryMeta = [];
   for (const k of Object.keys(db).sort()) {
     sortedDb[k] = db[k];
+    let zh = k;
+    let en = k;
+    try { zh = zhNames.of(k) || k; } catch {}
+    try { en = enNames.of(k) || k; } catch {}
+    countryMeta.push([k, zh, en]);
   }
 
   const content = `// 全球 ${okCountries} 个国家/地区离线节假日数据包（共 ${totalHolidays} 条，数据源：Nager.Date 开源公共假日库 ${year}）
 // 紧凑元组格式：[month, day, name, note?]
 const WORLD_HOLIDAYS_COMPACT = ${JSON.stringify(sortedDb)};
+// 全量国家/地区元数据：[code, zhName, enName]
+const WORLD_COUNTRIES_META = ${JSON.stringify(countryMeta)};
 `;
 
   fs.writeFileSync(outPath, content, 'utf8');
