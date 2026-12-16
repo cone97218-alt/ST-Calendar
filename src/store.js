@@ -57,7 +57,7 @@ function defaultGlobalState() {
       model: '',
       temperature: 0.8,
       maxTokens: 2048,
-      stream: false,
+      stream: true,
       prompts: {
         festival: '',
         schedule: '',

@@ -131,10 +131,16 @@ function parseAiJsonObject(raw) {
 function extractCompletionContent(data) {
   if (!data || typeof data !== 'object') return '';
   const choice = data.choices?.[0];
-  const msg = choice?.message?.content ?? choice?.text ?? data.content ?? '';
-  if (typeof msg === 'string') return msg.trim();
-  if (Array.isArray(msg)) return msg.map(p => (typeof p === 'string' ? p : p?.text || '')).join('').trim();
-  return '';
+  const msg = choice?.message;
+  const raw = msg?.content ?? choice?.text ?? data.content ?? '';
+  const text = typeof raw === 'string'
+    ? raw.trim()
+    : Array.isArray(raw)
+      ? raw.map(p => (typeof p === 'string' ? p : p?.text || '')).join('').trim()
+      : '';
+  if (text) return text;
+  const reasoning = msg?.reasoning ?? msg?.reasoning_content ?? msg?.thinking ?? '';
+  return typeof reasoning === 'string' ? reasoning.trim() : '';
 }
 
 async function readSseStream(resp) {
@@ -146,6 +152,7 @@ async function readSseStream(resp) {
   const decoder = new TextDecoder();
   let buf = '';
   let out = '';
+  let reasoningOut = '';
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -160,14 +167,18 @@ async function readSseStream(resp) {
       try {
         const json = JSON.parse(payload);
         if (json?.error) throw new Error(json.error.message || '接口返回错误');
-        const delta = json?.choices?.[0]?.delta?.content ?? json?.choices?.[0]?.message?.content ?? json?.choices?.[0]?.text;
+        const choice = json?.choices?.[0];
+        const src = choice?.delta ?? choice?.message;
+        const delta = src?.content ?? choice?.text;
         if (typeof delta === 'string') out += delta;
+        const rDelta = src?.reasoning ?? src?.reasoning_content ?? src?.thinking;
+        if (typeof rDelta === 'string') reasoningOut += rDelta;
       } catch (err) {
         if (err && err.message && !/JSON/i.test(err.message)) throw err;
       }
     }
   }
-  return out.trim();
+  return out.trim() || reasoningOut.trim();
 }
 
 function createCalendarAiService({ store }) {
@@ -187,7 +198,7 @@ function createCalendarAiService({ store }) {
       model,
       temperature: Number.isFinite(Number(aiCfg.temperature)) ? Number(aiCfg.temperature) : 0.8,
       maxTokens: Number.isFinite(Number(aiCfg.maxTokens)) ? Number(aiCfg.maxTokens) : 2048,
-      stream: Boolean(aiCfg.stream),
+      stream: aiCfg.stream !== false,
     };
   }
 
@@ -211,8 +222,7 @@ function createCalendarAiService({ store }) {
       messages,
       temperature: Number.isFinite(Number(channel.temperature)) ? Number(channel.temperature) : 0.8,
       max_tokens: Number.isFinite(Number(channel.maxTokens)) ? Number(channel.maxTokens) : 2048,
-      stream: Boolean(channel.stream),
-      tool_choice: 'none',
+      stream: channel.stream !== false,
     };
     for (const p of channel.excludeParams || []) {
       const k = String(p || '').trim();
@@ -230,7 +240,8 @@ function createCalendarAiService({ store }) {
     });
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
-      throw new Error(`副 API 请求失败 (${resp.status})：${errText.slice(0, 200)}`);
+      const keyHint = resp.status === 401 && !channel.apiKey ? '（该 ST-API 渠道缺少明文密钥，请在 ST-API 中补填）' : '';
+      throw new Error(`副 API 请求失败 (${resp.status})${keyHint}：${errText.slice(0, 200)}`);
     }
     if (body.stream) {
       const text = await readSseStream(resp);
