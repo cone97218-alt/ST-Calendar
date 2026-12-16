@@ -217,41 +217,40 @@ function buildWeatherInfo({ calendar, weatherConfig, today, messages, timeInfo }
 
 function createCalendarReader({ store }) {
   function buildDynamicBuiltins(year) {
-    const targetYear = (typeof CN_LUNAR_BY_YEAR !== 'undefined' && CN_LUNAR_BY_YEAR?.[year])
-      ? year
-      : 2026;
-    const lunarRows = (typeof CN_LUNAR_BY_YEAR !== 'undefined' && CN_LUNAR_BY_YEAR?.[targetYear]) || [];
-    if (!lunarRows.length) return BUILTIN_FESTIVALS;
-    const lunarNames = new Set(lunarRows.map(r => r[2]));
-    const baseFixed = BUILTIN_FESTIVALS.filter(b => !lunarNames.has(b.name));
-    const dynamicLunar = lunarRows.map((r, idx) => ({
-      id: `builtin:lunar-${targetYear}-${idx}`,
-      name: r[2],
-      type: 'festival',
-      month: r[0],
-      day: r[1],
-      days: r[3] || 1,
-      note: r[4] || '',
-    }));
-    return [...baseFixed, ...dynamicLunar];
+    const dyn = typeof computeDynamicCnFestivals === 'function' ? computeDynamicCnFestivals(year) : [];
+    const seenName = new Set();
+    const out = [];
+    for (const item of [...BUILTIN_FESTIVALS, ...dyn]) {
+      const nKey = String(item.name || '').trim().toLowerCase();
+      if (!nKey || seenName.has(nKey)) continue;
+      seenName.add(nKey);
+      out.push(item);
+    }
+    return out;
   }
 
   function mergeItems(calState, year = new Date().getFullYear()) {
     const disableBuiltin = Boolean(calState?.descriptor?.disableBuiltinFestivals || calState?.disableBuiltin);
     const customItems = Array.isArray(calState?.items) ? calState.items : [];
     const builtins = disableBuiltin ? [] : buildDynamicBuiltins(year);
-    const deduplicatedBuiltins = builtins
-      .filter(b => !customItems.some(c => c.id === b.id || (c.name === b.name && c.month === b.month && c.day === b.day)));
 
     const uniqueCustom = [];
-    const seen = new Set();
+    const seenCustom = new Set();
+    const customNames = new Set();
     for (const it of customItems) {
-      const key = `${it.id || ''}|${it.name}|${it.month}|${it.day}`;
-      if (!seen.has(key)) {
-        seen.add(key);
+      const key = `${it.name}|${it.month}|${it.day}`;
+      if (!seenCustom.has(key)) {
+        seenCustom.add(key);
         uniqueCustom.push(it);
+        if (it.name) customNames.add(String(it.name).trim().toLowerCase());
       }
     }
+
+    const deduplicatedBuiltins = builtins.filter(b => {
+      const bName = String(b.name || '').trim().toLowerCase();
+      if (customNames.has(bName)) return false;
+      return !uniqueCustom.some(c => c.id === b.id || (c.name === b.name && c.month === b.month && c.day === b.day));
+    });
     return [...deduplicatedBuiltins, ...uniqueCustom];
   }
 
