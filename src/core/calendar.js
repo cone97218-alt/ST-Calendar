@@ -216,10 +216,31 @@ function buildWeatherInfo({ calendar, weatherConfig, today, messages, timeInfo }
 }
 
 function createCalendarReader({ store }) {
-  function mergeItems(calState) {
+  function buildDynamicBuiltins(year) {
+    const targetYear = (typeof CN_LUNAR_BY_YEAR !== 'undefined' && CN_LUNAR_BY_YEAR?.[year])
+      ? year
+      : 2026;
+    const lunarRows = (typeof CN_LUNAR_BY_YEAR !== 'undefined' && CN_LUNAR_BY_YEAR?.[targetYear]) || [];
+    if (!lunarRows.length) return BUILTIN_FESTIVALS;
+    const lunarNames = new Set(lunarRows.map(r => r[2]));
+    const baseFixed = BUILTIN_FESTIVALS.filter(b => !lunarNames.has(b.name));
+    const dynamicLunar = lunarRows.map((r, idx) => ({
+      id: `builtin:lunar-${targetYear}-${idx}`,
+      name: r[2],
+      type: 'festival',
+      month: r[0],
+      day: r[1],
+      days: r[3] || 1,
+      note: r[4] || '',
+    }));
+    return [...baseFixed, ...dynamicLunar];
+  }
+
+  function mergeItems(calState, year = new Date().getFullYear()) {
     const disableBuiltin = Boolean(calState?.descriptor?.disableBuiltinFestivals || calState?.disableBuiltin);
     const customItems = Array.isArray(calState?.items) ? calState.items : [];
-    const deduplicatedBuiltins = (disableBuiltin ? [] : BUILTIN_FESTIVALS)
+    const builtins = disableBuiltin ? [] : buildDynamicBuiltins(year);
+    const deduplicatedBuiltins = builtins
       .filter(b => !customItems.some(c => c.id === b.id || (c.name === b.name && c.month === b.month && c.day === b.day)));
 
     const uniqueCustom = [];
@@ -276,7 +297,7 @@ function createCalendarReader({ store }) {
       today = { ...today, month, day: Math.min(Math.max(1, today.day), maxDays) };
     }
 
-    const items = mergeItems(calState);
+    const items = mergeItems(calState, today?.year || new Date().getFullYear());
     const weekdayReference = (today && Number.isInteger(today.weekday))
       ? { ...today, weekday: today.weekday }
       : null;
