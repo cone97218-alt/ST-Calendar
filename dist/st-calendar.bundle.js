@@ -1,7 +1,7 @@
-// ST-Calendar Bundle | build 0a82592e | 2026-12-16T03:03:50.689Z
+// ST-Calendar Bundle | build f2a05b7a | 2026-12-16T08:08:58.174Z
 (function () {
   'use strict';
-  const BUILD_HASH = '0a82592e';
+  const BUILD_HASH = 'f2a05b7a';
 
 // === src/constants.js ===
 // ST-Calendar 常量与配置键
@@ -2715,11 +2715,14 @@ async function readSseStream(resp) {
 function createCalendarAiService({ store }) {
   function resolveChannel() {
     const aiCfg = store.getGlobal().aiConfig || {};
-    const key = String(aiCfg.channelKey || '').trim();
+    const route = getStContext()?.extensionSettings?.apiVault?.extensionRoutes?.calendar;
+    const routePid = typeof route?.profileId === 'string' ? route.profileId.trim() : '';
+    const routeModel = typeof route?.model === 'string' ? route.model.trim() : '';
+    const key = routePid || String(aiCfg.channelKey || '').trim();
     const discovered = discoverStApiChannels();
     const found = (key ? discovered.find(ch => ch.key === key) : null) || discovered[0] || null;
     if (!found) return null;
-    const model = String(aiCfg.model || '').trim() || found.model || found.models?.[0] || '';
+    const model = routeModel || String(aiCfg.model || '').trim() || found.model || found.models?.[0] || '';
     return {
       kind: 'proxy',
       ...found,
