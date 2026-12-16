@@ -33,6 +33,34 @@ async function bootstrap() {
     if (host.STCalendar === publicApi) delete host.STCalendar;
   });
 
+  // 向 ST-API 自注册并双向同步路由
+  const reg = (host.__STAPI_CONSUMERS__ ||= {});
+  const stApiEntry = {
+    id: 'calendar',
+    name: '剧情日历',
+    desc: '节日 · 日程 · 天气 · 历法推演',
+    icon: 'fa-calendar-days',
+    order: 40,
+    getRoute: () => {
+      const cfg = store.getGlobal().aiConfig || {};
+      return { profileId: String(cfg.channelKey || '').trim(), model: String(cfg.model || '').trim() };
+    },
+    onRouteChange: (next) => {
+      store.updateAiConfig({
+        channelKey: typeof next?.profileId === 'string' ? next.profileId.trim() : '',
+        model: typeof next?.model === 'string' ? next.model.trim() : '',
+      }, { fromStApi: true }).then(() => panel.render?.()).catch(() => {});
+    },
+  };
+  reg.calendar = stApiEntry;
+  try { host.dispatchEvent(new CustomEvent('stapi:consumers-changed')); } catch {}
+  onDispose(() => {
+    if (host.__STAPI_CONSUMERS__?.calendar === stApiEntry) {
+      delete host.__STAPI_CONSUMERS__.calendar;
+      try { host.dispatchEvent(new CustomEvent('stapi:consumers-changed')); } catch {}
+    }
+  });
+
   if (host.__ST_CALENDAR_REOPEN__) {
     delete host.__ST_CALENDAR_REOPEN__;
     panel.open();

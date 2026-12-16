@@ -208,7 +208,7 @@ const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
       globalState.uiTheme = String(theme || 'smart');
       await saveGlobal();
     },
-    async updateAiConfig(patch) {
+    async updateAiConfig(patch, opts = {}) {
       globalState.aiConfig = {
         ...globalState.aiConfig,
         ...patch,
@@ -222,6 +222,25 @@ const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
         },
       };
       await saveGlobal();
+      if (!opts.fromStApi && ('channelKey' in patch || 'model' in patch)) {
+        try {
+          const ctx = getStContext();
+          const vault = ctx?.extensionSettings?.apiVault;
+          if (vault && typeof vault === 'object') {
+            if (!vault.extensionRoutes || typeof vault.extensionRoutes !== 'object') vault.extensionRoutes = {};
+            const pid = String(globalState.aiConfig.channelKey || '').trim();
+            const mod = String(globalState.aiConfig.model || '').trim();
+            const prev = vault.extensionRoutes.calendar;
+            if (prev?.profileId !== pid || prev?.model !== mod) {
+              vault.extensionRoutes.calendar = { profileId: pid, model: mod };
+              ctx?.saveSettingsDebounced?.();
+              host.dispatchEvent(new CustomEvent('stapi:route-updated-from-ext', {
+                detail: { extId: 'calendar', profileId: pid, model: mod },
+              }));
+            }
+          }
+        } catch {}
+      }
     },
     async updateInjectConfig(patch) {
       globalState.injectConfig = {

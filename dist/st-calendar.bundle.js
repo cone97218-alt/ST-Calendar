@@ -1,7 +1,7 @@
-// ST-Calendar Bundle | build f2a05b7a | 2026-12-16T08:08:58.174Z
+// ST-Calendar Bundle | build b9222f91 | 2026-12-16T08:14:21.800Z
 (function () {
   'use strict';
-  const BUILD_HASH = 'f2a05b7a';
+  const BUILD_HASH = 'b9222f91';
 
 // === src/constants.js ===
 // ST-Calendar 常量与配置键
@@ -2353,7 +2353,7 @@ const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
       globalState.uiTheme = String(theme || 'smart');
       await saveGlobal();
     },
-    async updateAiConfig(patch) {
+    async updateAiConfig(patch, opts = {}) {
       globalState.aiConfig = {
         ...globalState.aiConfig,
         ...patch,
@@ -2367,6 +2367,25 @@ const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
         },
       };
       await saveGlobal();
+      if (!opts.fromStApi && ('channelKey' in patch || 'model' in patch)) {
+        try {
+          const ctx = getStContext();
+          const vault = ctx?.extensionSettings?.apiVault;
+          if (vault && typeof vault === 'object') {
+            if (!vault.extensionRoutes || typeof vault.extensionRoutes !== 'object') vault.extensionRoutes = {};
+            const pid = String(globalState.aiConfig.channelKey || '').trim();
+            const mod = String(globalState.aiConfig.model || '').trim();
+            const prev = vault.extensionRoutes.calendar;
+            if (prev?.profileId !== pid || prev?.model !== mod) {
+              vault.extensionRoutes.calendar = { profileId: pid, model: mod };
+              ctx?.saveSettingsDebounced?.();
+              host.dispatchEvent(new CustomEvent('stapi:route-updated-from-ext', {
+                detail: { extId: 'calendar', profileId: pid, model: mod },
+              }));
+            }
+          }
+        } catch {}
+      }
     },
     async updateInjectConfig(patch) {
       globalState.injectConfig = {
@@ -5984,6 +6003,34 @@ async function bootstrap() {
   host.STCalendar = publicApi;
   onDispose(() => {
     if (host.STCalendar === publicApi) delete host.STCalendar;
+  });
+
+  // 向 ST-API 自注册并双向同步路由
+  const reg = (host.__STAPI_CONSUMERS__ ||= {});
+  const stApiEntry = {
+    id: 'calendar',
+    name: '剧情日历',
+    desc: '节日 · 日程 · 天气 · 历法推演',
+    icon: 'fa-calendar-days',
+    order: 40,
+    getRoute: () => {
+      const cfg = store.getGlobal().aiConfig || {};
+      return { profileId: String(cfg.channelKey || '').trim(), model: String(cfg.model || '').trim() };
+    },
+    onRouteChange: (next) => {
+      store.updateAiConfig({
+        channelKey: typeof next?.profileId === 'string' ? next.profileId.trim() : '',
+        model: typeof next?.model === 'string' ? next.model.trim() : '',
+      }, { fromStApi: true }).then(() => panel.render?.()).catch(() => {});
+    },
+  };
+  reg.calendar = stApiEntry;
+  try { host.dispatchEvent(new CustomEvent('stapi:consumers-changed')); } catch {}
+  onDispose(() => {
+    if (host.__STAPI_CONSUMERS__?.calendar === stApiEntry) {
+      delete host.__STAPI_CONSUMERS__.calendar;
+      try { host.dispatchEvent(new CustomEvent('stapi:consumers-changed')); } catch {}
+    }
   });
 
   if (host.__ST_CALENDAR_REOPEN__) {
