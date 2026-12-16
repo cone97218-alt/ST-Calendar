@@ -1,4 +1,4 @@
-// AI 节日构想与日程推演服务：支持复用柏宝书/柏宝绘副 API、独立自定义副 API 及跟随主接口
+// AI 节日构想与日程推演服务：仅读取 ST-API (apiVault) 渠道，经酒馆服务端代理转发
 
 const GENERATE_PROXY_URL = '/api/backends/chat-completions/generate';
 const STATUS_PROXY_URL = '/api/backends/chat-completions/status';
@@ -51,59 +51,43 @@ const PROMPT_CALENDAR_DEDUCE = `[世界观与阶段历法推演助手]
 - JSON 格式: {"title":"末日求生阶段历","era":"末日","currentYear":1,"weekdayCycle":7,"weekdays":["一","二","三","四","五","六","日"],"months":[{"name":"新手期","days":7},{"name":"第一天灾·极寒","days":60},{"name":"短暂休整期","days":14}],"note":"前7天为新手保护期，随后进入60天极寒天灾。"}`;
 
 function normalizeBaseUrl(url) {
-  let u = String(url || '').trim().replace(/\/+$/, '');
+  const u = String(url || '').trim().replace(/\/+$/, '');
   if (!u) return '';
-  if (!/\/v\d+$/.test(u) && !/\/chat\/completions$/.test(u)) u += '/v1';
-  return u.replace(/\/chat\/completions$/, '');
+  if (/\/chat\/completions$/i.test(u)) return u.replace(/\/chat\/completions$/i, '');
+  if (/^https?:\/\/[^/?#]+$/i.test(u)) return `${u}/v1`;
+  return u;
 }
 
-function labelForBaibaiKey(key) {
-  const lower = String(key || '').toLowerCase();
-  if (lower === 'baibai_book') return '柏宝书';
-  if (lower.includes('draw') || lower.includes('paint') || lower.includes('hui') || lower.includes('image')) return '柏宝绘';
-  if (lower.includes('baibai')) return '柏宝系列';
-  return key;
-}
-
-/** 自动发现柏宝书 / 柏宝绘已保存的副 API 渠道 */
-function discoverBaibaiChannels() {
+/** 只读读取 ST-API (apiVault) 已保存的渠道列表 */
+function discoverStApiChannels() {
   const ctx = getStContext();
-  const ext = ctx?.extensionSettings;
-  if (!ext || typeof ext !== 'object') return [];
+  const raw = ctx?.extensionSettings?.apiVault?.profiles;
+  if (!Array.isArray(raw)) return [];
   const results = [];
   const seen = new Set();
 
-  const keys = Object.keys(ext).sort((a, b) => {
-    if (a === 'baibai_book') return -1;
-    if (b === 'baibai_book') return 1;
-    return a.localeCompare(b);
-  });
-
-  for (const key of keys) {
-    if (!/baibai/i.test(key)) continue;
-    const bucket = ext[key];
-    const list = Array.isArray(bucket?.channels) ? bucket.channels : [];
-    const sourceLabel = labelForBaibaiKey(key);
-    for (const ch of list) {
-      if (!ch || typeof ch !== 'object' || !ch.url || !ch.model) continue;
-      const compositeKey = `${key}:${ch.id || `${ch.url}|${ch.model}`}`;
-      if (seen.has(compositeKey)) continue;
-      seen.add(compositeKey);
-      results.push({
-        key: compositeKey,
-        id: String(ch.id || compositeKey),
-        sourceKey: key,
-        sourceLabel,
-        name: String(ch.name || ch.model || '未命名渠道').trim(),
-        url: String(ch.url || '').trim(),
-        apiKey: String(ch.key || '').trim(),
-        model: String(ch.model || '').trim(),
-        temperature: Number.isFinite(Number(ch.temperature)) ? Number(ch.temperature) : 0.8,
-        maxTokens: Number.isFinite(Number(ch.maxTokens)) ? Number(ch.maxTokens) : 2048,
-        stream: Boolean(ch.stream),
-        excludeParams: Array.isArray(ch.excludeParams) ? ch.excludeParams.map(String).filter(Boolean) : [],
-      });
-    }
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim();
+    const url = String(item.url || '').trim();
+    if (!id || !url || seen.has(id)) continue;
+    seen.add(id);
+    const models = Array.isArray(item.models)
+      ? Array.from(new Set(item.models.filter(m => typeof m === 'string' && m.trim()).map(m => m.trim())))
+      : [];
+    const model = String(item.model || '').trim() || models[0] || '';
+    results.push({
+      key: id,
+      id,
+      sourceKey: 'apiVault',
+      sourceLabel: 'ST-API',
+      name: String(item.name || url || '未命名渠道').trim(),
+      url,
+      apiKey: String(item.key || '').trim(),
+      model,
+      models,
+      excludeParams: [],
+    });
   }
   return results;
 }
@@ -189,69 +173,31 @@ async function readSseStream(resp) {
 function createCalendarAiService({ store }) {
   function resolveChannel() {
     const aiCfg = store.getGlobal().aiConfig || {};
-    const key = String(aiCfg.channelKey || '__auto__');
-
-    if (key === '__main__') {
-      return { kind: 'main', name: '跟随酒馆主接口' };
-    }
-    if (key === '__custom__') {
-      const c = aiCfg.customApi || {};
-      return {
-        kind: 'proxy',
-        name: c.model ? `独立副 API · ${c.model}` : '独立副 API',
-        url: String(c.url || '').trim(),
-        apiKey: String(c.key || '').trim(),
-        model: String(c.model || '').trim(),
-        temperature: Number.isFinite(Number(c.temperature)) ? Number(c.temperature) : 0.8,
-        maxTokens: Number.isFinite(Number(c.maxTokens)) ? Number(c.maxTokens) : 2048,
-        stream: Boolean(c.stream),
-        excludeParams: [],
-      };
-    }
-
-    const discovered = discoverBaibaiChannels();
-    if (key !== '__auto__') {
-      const found = discovered.find(ch => ch.key === key);
-      if (found) return { kind: 'proxy', ...found };
-    }
-    if (discovered.length > 0) {
-      return { kind: 'proxy', ...discovered[0] };
-    }
-    const c = aiCfg.customApi || {};
-    if (c.url && c.model) {
-      return {
-        kind: 'proxy',
-        name: `独立副 API · ${c.model}`,
-        url: String(c.url || '').trim(),
-        apiKey: String(c.key || '').trim(),
-        model: String(c.model || '').trim(),
-        temperature: Number.isFinite(Number(c.temperature)) ? Number(c.temperature) : 0.8,
-        maxTokens: Number.isFinite(Number(c.maxTokens)) ? Number(c.maxTokens) : 2048,
-        stream: Boolean(c.stream),
-        excludeParams: [],
-      };
-    }
-    return { kind: 'main', name: '跟随酒馆主接口' };
+    const key = String(aiCfg.channelKey || '').trim();
+    const discovered = discoverStApiChannels();
+    const found = (key ? discovered.find(ch => ch.key === key) : null) || discovered[0] || null;
+    if (!found) return null;
+    const model = String(aiCfg.model || '').trim() || found.model || found.models?.[0] || '';
+    return {
+      kind: 'proxy',
+      ...found,
+      model,
+      temperature: Number.isFinite(Number(aiCfg.temperature)) ? Number(aiCfg.temperature) : 0.8,
+      maxTokens: Number.isFinite(Number(aiCfg.maxTokens)) ? Number(aiCfg.maxTokens) : 2048,
+      stream: Boolean(aiCfg.stream),
+    };
   }
 
   async function requestCompletion(messages, overrideChannel = null) {
     const ctx = getStContext();
     if (!ctx) throw new Error('SillyTavern 上下文不可用');
     const channel = overrideChannel || resolveChannel();
-
-    if (channel.kind === 'main') {
-      if (typeof ctx.generateRaw !== 'function') {
-        throw new Error('当前酒馆不支持跟随主接口，请在设置中填写独立副 API 或选用柏宝书渠道');
-      }
-      const promptText = messages.map(m => `${m.role === 'system' ? '[System]\n' : ''}${m.content}`).join('\n\n');
-      const res = await ctx.generateRaw({ prompt: promptText, responseLength: 2048 });
-      const content = String(res || '').trim();
-      if (!content) throw new Error('主接口返回空内容');
-      return content;
+    if (!channel) {
+      throw new Error('未检测到可用的 ST-API 渠道，请先在 ST-API 中添加渠道');
     }
 
     if (!channel.url || !channel.model) {
-      throw new Error('副 API 接口地址或模型未填写完整，请在「设置 → 接口与注入」中配置');
+      throw new Error('所选 ST-API 渠道缺少地址或模型，请在日历设置或 ST-API 中选择模型');
     }
 
     const body = {
@@ -263,6 +209,7 @@ function createCalendarAiService({ store }) {
       temperature: Number.isFinite(Number(channel.temperature)) ? Number(channel.temperature) : 0.8,
       max_tokens: Number.isFinite(Number(channel.maxTokens)) ? Number(channel.maxTokens) : 2048,
       stream: Boolean(channel.stream),
+      tool_choice: 'none',
     };
     for (const p of channel.excludeParams || []) {
       const k = String(p || '').trim();
@@ -442,7 +389,7 @@ function createCalendarAiService({ store }) {
   }
 
   return {
-    discoverChannels: discoverBaibaiChannels,
+    discoverChannels: discoverStApiChannels,
     resolveChannel,
     getDefaultPrompts: () => ({
       festival: PROMPT_FESTIVAL_CONCEIVE,

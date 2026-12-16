@@ -1,7 +1,7 @@
-// ST-Calendar Bundle | build ff3f7684 | 2026-12-16T01:09:19.878Z
+// ST-Calendar Bundle | build 0a82592e | 2026-12-16T03:03:50.689Z
 (function () {
   'use strict';
-  const BUILD_HASH = 'ff3f7684';
+  const BUILD_HASH = '0a82592e';
 
 // === src/constants.js ===
 // ST-Calendar 常量与配置键
@@ -2197,16 +2197,12 @@ function defaultGlobalState() {
     uiTheme: 'smart',
     customPresets: [],
     aiConfig: {
-      // '__auto__' 自动优先柏宝书/柏宝绘渠道；'__custom__' 独立副 API；'__main__' 跟随主接口；或具体渠道 key
-      channelKey: '__auto__',
-      customApi: {
-        url: '',
-        key: '',
-        model: '',
-        temperature: 0.8,
-        maxTokens: 2048,
-        stream: false,
-      },
+      // ST-API (apiVault) 渠道 ID，留空则默认取第一条可用渠道
+      channelKey: '',
+      model: '',
+      temperature: 0.8,
+      maxTokens: 2048,
+      stream: false,
       prompts: {
         festival: '',
         schedule: '',
@@ -2276,10 +2272,6 @@ const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
         aiConfig: {
           ...def.aiConfig,
           ...(saved.aiConfig || {}),
-          customApi: {
-            ...def.aiConfig.customApi,
-            ...(saved.aiConfig?.customApi || {}),
-          },
           prompts: {
             ...def.aiConfig.prompts,
             ...(saved.aiConfig?.prompts || {}),
@@ -2365,10 +2357,6 @@ const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
       globalState.aiConfig = {
         ...globalState.aiConfig,
         ...patch,
-        customApi: {
-          ...globalState.aiConfig.customApi,
-          ...(patch.customApi || {}),
-        },
         prompts: {
           ...globalState.aiConfig.prompts,
           ...(patch.prompts || {}),
@@ -2552,7 +2540,7 @@ const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
 }
 
 // === src/ai.js ===
-// AI 节日构想与日程推演服务：支持复用柏宝书/柏宝绘副 API、独立自定义副 API 及跟随主接口
+// AI 节日构想与日程推演服务：仅读取 ST-API (apiVault) 渠道，经酒馆服务端代理转发
 
 const GENERATE_PROXY_URL = '/api/backends/chat-completions/generate';
 const STATUS_PROXY_URL = '/api/backends/chat-completions/status';
@@ -2605,59 +2593,43 @@ const PROMPT_CALENDAR_DEDUCE = `[世界观与阶段历法推演助手]
 - JSON 格式: {"title":"末日求生阶段历","era":"末日","currentYear":1,"weekdayCycle":7,"weekdays":["一","二","三","四","五","六","日"],"months":[{"name":"新手期","days":7},{"name":"第一天灾·极寒","days":60},{"name":"短暂休整期","days":14}],"note":"前7天为新手保护期，随后进入60天极寒天灾。"}`;
 
 function normalizeBaseUrl(url) {
-  let u = String(url || '').trim().replace(/\/+$/, '');
+  const u = String(url || '').trim().replace(/\/+$/, '');
   if (!u) return '';
-  if (!/\/v\d+$/.test(u) && !/\/chat\/completions$/.test(u)) u += '/v1';
-  return u.replace(/\/chat\/completions$/, '');
+  if (/\/chat\/completions$/i.test(u)) return u.replace(/\/chat\/completions$/i, '');
+  if (/^https?:\/\/[^/?#]+$/i.test(u)) return `${u}/v1`;
+  return u;
 }
 
-function labelForBaibaiKey(key) {
-  const lower = String(key || '').toLowerCase();
-  if (lower === 'baibai_book') return '柏宝书';
-  if (lower.includes('draw') || lower.includes('paint') || lower.includes('hui') || lower.includes('image')) return '柏宝绘';
-  if (lower.includes('baibai')) return '柏宝系列';
-  return key;
-}
-
-/** 自动发现柏宝书 / 柏宝绘已保存的副 API 渠道 */
-function discoverBaibaiChannels() {
+/** 只读读取 ST-API (apiVault) 已保存的渠道列表 */
+function discoverStApiChannels() {
   const ctx = getStContext();
-  const ext = ctx?.extensionSettings;
-  if (!ext || typeof ext !== 'object') return [];
+  const raw = ctx?.extensionSettings?.apiVault?.profiles;
+  if (!Array.isArray(raw)) return [];
   const results = [];
   const seen = new Set();
 
-  const keys = Object.keys(ext).sort((a, b) => {
-    if (a === 'baibai_book') return -1;
-    if (b === 'baibai_book') return 1;
-    return a.localeCompare(b);
-  });
-
-  for (const key of keys) {
-    if (!/baibai/i.test(key)) continue;
-    const bucket = ext[key];
-    const list = Array.isArray(bucket?.channels) ? bucket.channels : [];
-    const sourceLabel = labelForBaibaiKey(key);
-    for (const ch of list) {
-      if (!ch || typeof ch !== 'object' || !ch.url || !ch.model) continue;
-      const compositeKey = `${key}:${ch.id || `${ch.url}|${ch.model}`}`;
-      if (seen.has(compositeKey)) continue;
-      seen.add(compositeKey);
-      results.push({
-        key: compositeKey,
-        id: String(ch.id || compositeKey),
-        sourceKey: key,
-        sourceLabel,
-        name: String(ch.name || ch.model || '未命名渠道').trim(),
-        url: String(ch.url || '').trim(),
-        apiKey: String(ch.key || '').trim(),
-        model: String(ch.model || '').trim(),
-        temperature: Number.isFinite(Number(ch.temperature)) ? Number(ch.temperature) : 0.8,
-        maxTokens: Number.isFinite(Number(ch.maxTokens)) ? Number(ch.maxTokens) : 2048,
-        stream: Boolean(ch.stream),
-        excludeParams: Array.isArray(ch.excludeParams) ? ch.excludeParams.map(String).filter(Boolean) : [],
-      });
-    }
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim();
+    const url = String(item.url || '').trim();
+    if (!id || !url || seen.has(id)) continue;
+    seen.add(id);
+    const models = Array.isArray(item.models)
+      ? Array.from(new Set(item.models.filter(m => typeof m === 'string' && m.trim()).map(m => m.trim())))
+      : [];
+    const model = String(item.model || '').trim() || models[0] || '';
+    results.push({
+      key: id,
+      id,
+      sourceKey: 'apiVault',
+      sourceLabel: 'ST-API',
+      name: String(item.name || url || '未命名渠道').trim(),
+      url,
+      apiKey: String(item.key || '').trim(),
+      model,
+      models,
+      excludeParams: [],
+    });
   }
   return results;
 }
@@ -2743,69 +2715,31 @@ async function readSseStream(resp) {
 function createCalendarAiService({ store }) {
   function resolveChannel() {
     const aiCfg = store.getGlobal().aiConfig || {};
-    const key = String(aiCfg.channelKey || '__auto__');
-
-    if (key === '__main__') {
-      return { kind: 'main', name: '跟随酒馆主接口' };
-    }
-    if (key === '__custom__') {
-      const c = aiCfg.customApi || {};
-      return {
-        kind: 'proxy',
-        name: c.model ? `独立副 API · ${c.model}` : '独立副 API',
-        url: String(c.url || '').trim(),
-        apiKey: String(c.key || '').trim(),
-        model: String(c.model || '').trim(),
-        temperature: Number.isFinite(Number(c.temperature)) ? Number(c.temperature) : 0.8,
-        maxTokens: Number.isFinite(Number(c.maxTokens)) ? Number(c.maxTokens) : 2048,
-        stream: Boolean(c.stream),
-        excludeParams: [],
-      };
-    }
-
-    const discovered = discoverBaibaiChannels();
-    if (key !== '__auto__') {
-      const found = discovered.find(ch => ch.key === key);
-      if (found) return { kind: 'proxy', ...found };
-    }
-    if (discovered.length > 0) {
-      return { kind: 'proxy', ...discovered[0] };
-    }
-    const c = aiCfg.customApi || {};
-    if (c.url && c.model) {
-      return {
-        kind: 'proxy',
-        name: `独立副 API · ${c.model}`,
-        url: String(c.url || '').trim(),
-        apiKey: String(c.key || '').trim(),
-        model: String(c.model || '').trim(),
-        temperature: Number.isFinite(Number(c.temperature)) ? Number(c.temperature) : 0.8,
-        maxTokens: Number.isFinite(Number(c.maxTokens)) ? Number(c.maxTokens) : 2048,
-        stream: Boolean(c.stream),
-        excludeParams: [],
-      };
-    }
-    return { kind: 'main', name: '跟随酒馆主接口' };
+    const key = String(aiCfg.channelKey || '').trim();
+    const discovered = discoverStApiChannels();
+    const found = (key ? discovered.find(ch => ch.key === key) : null) || discovered[0] || null;
+    if (!found) return null;
+    const model = String(aiCfg.model || '').trim() || found.model || found.models?.[0] || '';
+    return {
+      kind: 'proxy',
+      ...found,
+      model,
+      temperature: Number.isFinite(Number(aiCfg.temperature)) ? Number(aiCfg.temperature) : 0.8,
+      maxTokens: Number.isFinite(Number(aiCfg.maxTokens)) ? Number(aiCfg.maxTokens) : 2048,
+      stream: Boolean(aiCfg.stream),
+    };
   }
 
   async function requestCompletion(messages, overrideChannel = null) {
     const ctx = getStContext();
     if (!ctx) throw new Error('SillyTavern 上下文不可用');
     const channel = overrideChannel || resolveChannel();
-
-    if (channel.kind === 'main') {
-      if (typeof ctx.generateRaw !== 'function') {
-        throw new Error('当前酒馆不支持跟随主接口，请在设置中填写独立副 API 或选用柏宝书渠道');
-      }
-      const promptText = messages.map(m => `${m.role === 'system' ? '[System]\n' : ''}${m.content}`).join('\n\n');
-      const res = await ctx.generateRaw({ prompt: promptText, responseLength: 2048 });
-      const content = String(res || '').trim();
-      if (!content) throw new Error('主接口返回空内容');
-      return content;
+    if (!channel) {
+      throw new Error('未检测到可用的 ST-API 渠道，请先在 ST-API 中添加渠道');
     }
 
     if (!channel.url || !channel.model) {
-      throw new Error('副 API 接口地址或模型未填写完整，请在「设置 → 接口与注入」中配置');
+      throw new Error('所选 ST-API 渠道缺少地址或模型，请在日历设置或 ST-API 中选择模型');
     }
 
     const body = {
@@ -2817,6 +2751,7 @@ function createCalendarAiService({ store }) {
       temperature: Number.isFinite(Number(channel.temperature)) ? Number(channel.temperature) : 0.8,
       max_tokens: Number.isFinite(Number(channel.maxTokens)) ? Number(channel.maxTokens) : 2048,
       stream: Boolean(channel.stream),
+      tool_choice: 'none',
     };
     for (const p of channel.excludeParams || []) {
       const k = String(p || '').trim();
@@ -2996,7 +2931,7 @@ function createCalendarAiService({ store }) {
   }
 
   return {
-    discoverChannels: discoverBaibaiChannels,
+    discoverChannels: discoverStApiChannels,
     resolveChannel,
     getDefaultPrompts: () => ({
       festival: PROMPT_FESTIVAL_CONCEIVE,
@@ -4371,12 +4306,12 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     const tab = ui.settingsTab || 'api';
     const globalState = store.getGlobal();
     const aiCfg = globalState.aiConfig || {};
-    const customApi = aiCfg.customApi || {};
     const injectCfg = globalState.injectConfig || {};
     const channels = aiService.discoverChannels();
     const activeChannel = aiService.resolveChannel();
-    const curChannelKey = ui.selectedChannelKey ?? aiCfg.channelKey ?? '__auto__';
-    const isCustomMode = curChannelKey === '__custom__';
+    const curChannelKey = ui.selectedChannelKey ?? aiCfg.channelKey ?? channels[0]?.key ?? '';
+    const selectedChannel = channels.find(ch => ch.key === curChannelKey) || channels[0] || null;
+    const modelSuggestions = Array.from(new Set([...(selectedChannel?.models || []), ...(ui.fetchedModels || [])]));
 
     const calDesc = calState.descriptor || {};
     const currentCountry = String(calDesc.country || 'CN');
@@ -4406,56 +4341,41 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     if (tab === 'api') {
       bodyHtml = `
         <div class="stc-hint" style="margin-bottom:8px;">
-          当前渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong>
-          ${getBaiBaiBookApi() ? ' · 已联动柏宝书' : ''}
+          当前渠道：<strong>${escapeHtml(activeChannel ? `${activeChannel.name}${activeChannel.model ? ` (${activeChannel.model})` : ''}` : '未检测到 ST-API 渠道')}</strong>
+          ${getBaiBaiBookApi() ? ' · 已联动柏宝书记忆' : ''}
         </div>
 
-        <label class="stc-label" for="stc-ai-channel">副 API 渠道</label>
+        <label class="stc-label" for="stc-ai-channel">ST-API 渠道</label>
         <select id="stc-ai-channel" class="stc-select">
-          <option value="__auto__" ${curChannelKey === '__auto__' ? 'selected' : ''}>自动（优先柏宝书 / 柏宝绘）</option>
-          ${channels.length ? `
-            <optgroup label="柏宝书 / 柏宝绘渠道">
-              ${channels.map(ch => `
-                <option value="${escapeHtml(ch.key)}" ${curChannelKey === ch.key ? 'selected' : ''}>[${escapeHtml(ch.sourceLabel)}] ${escapeHtml(ch.name)} (${escapeHtml(ch.model)})</option>
-              `).join('')}
-            </optgroup>
-          ` : ''}
-          <option value="__custom__" ${isCustomMode ? 'selected' : ''}>自定义 API</option>
-          <option value="__main__" ${curChannelKey === '__main__' ? 'selected' : ''}>跟随主接口</option>
+          ${channels.length ? channels.map(ch => `
+            <option value="${escapeHtml(ch.key)}" ${curChannelKey === ch.key ? 'selected' : ''}>${escapeHtml(ch.name)}${ch.model ? ` (${escapeHtml(ch.model)})` : ''}</option>
+          `).join('') : '<option value="">未检测到 ST-API 渠道（请先在 ST-API 中添加）</option>'}
         </select>
 
-        ${isCustomMode ? `
-          <div id="stc-custom-api-box" class="stc-card" style="margin-top:10px;">
-            <label class="stc-label" for="stc-api-url" style="margin-top:0;">接口地址（OpenAI 兼容）</label>
-            <input id="stc-api-url" class="stc-input" type="text" placeholder="https://api.openai.com/v1" value="${escapeHtml(customApi.url || '')}">
+        <div class="stc-card" style="margin-top:10px;">
+          <label class="stc-label" for="stc-api-model" style="margin-top:0;">模型（留空跟随 ST-API 渠道默认）</label>
+          <div style="display:flex; gap:6px;">
+            <input id="stc-api-model" class="stc-input" type="text" placeholder="${escapeHtml(selectedChannel?.model ? `默认：${selectedChannel.model}` : '选择或输入模型')}" value="${escapeHtml(aiCfg.model || '')}" list="stc-model-datalist" style="flex:1;">
+            <datalist id="stc-model-datalist">
+              ${modelSuggestions.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+            </datalist>
+            <button type="button" class="stc-btn stc-btn-sm" data-action="fetch-models" ${ui.fetchingModels || !selectedChannel ? 'disabled' : ''}>${ui.fetchingModels ? '拉取中' : '拉取'}</button>
+          </div>
 
-            <label class="stc-label" for="stc-api-key">API Key</label>
-            <input id="stc-api-key" class="stc-input" type="password" placeholder="sk-..." value="${escapeHtml(customApi.key || '')}">
-
-            <label class="stc-label" for="stc-api-model">模型</label>
-            <div style="display:flex; gap:6px;">
-              <input id="stc-api-model" class="stc-input" type="text" placeholder="gemini-2.5-flash / gpt-4o-mini" value="${escapeHtml(customApi.model || '')}" list="stc-model-datalist" style="flex:1;">
-              <datalist id="stc-model-datalist">
-                ${ui.fetchedModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
-              </datalist>
-              <button type="button" class="stc-btn stc-btn-sm" data-action="fetch-models" ${ui.fetchingModels ? 'disabled' : ''}>${ui.fetchingModels ? '拉取中' : '拉取'}</button>
+          <div class="stc-row" style="margin-top:6px;">
+            <div>
+              <label class="stc-label" for="stc-api-temp">温度</label>
+              <input id="stc-api-temp" class="stc-input" type="number" step="0.1" min="0" max="2" inputmode="decimal" value="${aiCfg.temperature ?? 0.8}">
             </div>
-
-            <div class="stc-row" style="margin-top:6px;">
-              <div>
-                <label class="stc-label" for="stc-api-temp">温度</label>
-                <input id="stc-api-temp" class="stc-input" type="number" step="0.1" min="0" max="2" inputmode="decimal" value="${customApi.temperature ?? 0.8}">
-              </div>
-              <div>
-                <label class="stc-label" for="stc-api-tokens">最大 Token</label>
-                <input id="stc-api-tokens" class="stc-input" type="number" min="256" max="16384" inputmode="numeric" value="${customApi.maxTokens ?? 2048}">
-              </div>
+            <div>
+              <label class="stc-label" for="stc-api-tokens">最大 Token</label>
+              <input id="stc-api-tokens" class="stc-input" type="number" min="256" max="16384" inputmode="numeric" value="${aiCfg.maxTokens ?? 2048}">
             </div>
           </div>
-        ` : ''}
+        </div>
 
         <div class="stc-row-flex" style="margin-top:10px;">
-          <button type="button" class="stc-btn stc-btn-sm" data-action="test-api" ${ui.testingApi ? 'disabled' : ''}>${ui.testingApi ? '测试中...' : '测试连通'}</button>
+          <button type="button" class="stc-btn stc-btn-sm" data-action="test-api" ${ui.testingApi || !selectedChannel ? 'disabled' : ''}>${ui.testingApi ? '测试中...' : '测试连通'}</button>
           <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-api-inject">保存</button>
         </div>
 
@@ -5329,25 +5249,18 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
   }
 
   function readApiFormFromDom() {
-    const channelKey = root.querySelector('#stc-ai-channel')?.value || ui.selectedChannelKey || '__auto__';
-    const patch = {
+    const channelKey = root.querySelector('#stc-ai-channel')?.value ?? ui.selectedChannelKey ?? '';
+    return {
       channelKey,
+      model: root.querySelector('#stc-api-model')?.value?.trim() || '',
+      temperature: Number(root.querySelector('#stc-api-temp')?.value ?? 0.8),
+      maxTokens: Number(root.querySelector('#stc-api-tokens')?.value ?? 2048),
       context: {
         includeWorldInfo: root.querySelector('#stc-ctx-wi') ? Boolean(root.querySelector('#stc-ctx-wi').checked) : true,
         includeBaiBaiHistory: root.querySelector('#stc-ctx-bbs') ? Boolean(root.querySelector('#stc-ctx-bbs').checked) : true,
         recentFloors: Math.max(0, Math.min(50, Number(root.querySelector('#stc-ctx-floors')?.value ?? 10))),
       },
     };
-    if (channelKey === '__custom__' && root.querySelector('#stc-api-url')) {
-      patch.customApi = {
-        url: root.querySelector('#stc-api-url')?.value?.trim() || '',
-        key: root.querySelector('#stc-api-key')?.value?.trim() || '',
-        model: root.querySelector('#stc-api-model')?.value?.trim() || '',
-        temperature: Number(root.querySelector('#stc-api-temp')?.value ?? 0.8),
-        maxTokens: Number(root.querySelector('#stc-api-tokens')?.value ?? 2048),
-      };
-    }
-    return patch;
   }
 
   root.addEventListener('click', async e => {
@@ -5459,13 +5372,13 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       if (action === 'switch-ai-tab') { ui.aiTab = actionEl.dataset.tab || 'festivals'; render(); return; }
 
       if (action === 'fetch-models') {
-        const url = root.querySelector('#stc-api-url')?.value?.trim() || '';
-        const key = root.querySelector('#stc-api-key')?.value?.trim() || '';
         await store.updateAiConfig(readApiFormFromDom());
+        const ch = aiService.resolveChannel();
+        if (!ch) { notify('error', '请先在 ST-API 中添加渠道'); return; }
         ui.fetchingModels = true;
         render();
         try {
-          ui.fetchedModels = await aiService.fetchModels(url, key);
+          ui.fetchedModels = await aiService.fetchModels(ch.url, ch.apiKey);
           notify('success', `已拉取 ${ui.fetchedModels.length} 个模型`);
         } finally {
           ui.fetchingModels = false;
@@ -5885,9 +5798,8 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     const id = e.target.id;
     if (id === 'stc-ai-channel') {
       ui.selectedChannelKey = e.target.value;
-      if (e.target.value !== '__custom__') {
-        store.updateAiConfig({ channelKey: e.target.value }).catch(() => {});
-      }
+      ui.fetchedModels = [];
+      store.updateAiConfig({ channelKey: e.target.value }).catch(() => {});
       render();
       return;
     }

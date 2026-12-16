@@ -61,12 +61,12 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     const tab = ui.settingsTab || 'api';
     const globalState = store.getGlobal();
     const aiCfg = globalState.aiConfig || {};
-    const customApi = aiCfg.customApi || {};
     const injectCfg = globalState.injectConfig || {};
     const channels = aiService.discoverChannels();
     const activeChannel = aiService.resolveChannel();
-    const curChannelKey = ui.selectedChannelKey ?? aiCfg.channelKey ?? '__auto__';
-    const isCustomMode = curChannelKey === '__custom__';
+    const curChannelKey = ui.selectedChannelKey ?? aiCfg.channelKey ?? channels[0]?.key ?? '';
+    const selectedChannel = channels.find(ch => ch.key === curChannelKey) || channels[0] || null;
+    const modelSuggestions = Array.from(new Set([...(selectedChannel?.models || []), ...(ui.fetchedModels || [])]));
 
     const calDesc = calState.descriptor || {};
     const currentCountry = String(calDesc.country || 'CN');
@@ -96,56 +96,41 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     if (tab === 'api') {
       bodyHtml = `
         <div class="stc-hint" style="margin-bottom:8px;">
-          当前渠道：<strong>${escapeHtml(activeChannel?.name || '未配置')}</strong>
-          ${getBaiBaiBookApi() ? ' · 已联动柏宝书' : ''}
+          当前渠道：<strong>${escapeHtml(activeChannel ? `${activeChannel.name}${activeChannel.model ? ` (${activeChannel.model})` : ''}` : '未检测到 ST-API 渠道')}</strong>
+          ${getBaiBaiBookApi() ? ' · 已联动柏宝书记忆' : ''}
         </div>
 
-        <label class="stc-label" for="stc-ai-channel">副 API 渠道</label>
+        <label class="stc-label" for="stc-ai-channel">ST-API 渠道</label>
         <select id="stc-ai-channel" class="stc-select">
-          <option value="__auto__" ${curChannelKey === '__auto__' ? 'selected' : ''}>自动（优先柏宝书 / 柏宝绘）</option>
-          ${channels.length ? `
-            <optgroup label="柏宝书 / 柏宝绘渠道">
-              ${channels.map(ch => `
-                <option value="${escapeHtml(ch.key)}" ${curChannelKey === ch.key ? 'selected' : ''}>[${escapeHtml(ch.sourceLabel)}] ${escapeHtml(ch.name)} (${escapeHtml(ch.model)})</option>
-              `).join('')}
-            </optgroup>
-          ` : ''}
-          <option value="__custom__" ${isCustomMode ? 'selected' : ''}>自定义 API</option>
-          <option value="__main__" ${curChannelKey === '__main__' ? 'selected' : ''}>跟随主接口</option>
+          ${channels.length ? channels.map(ch => `
+            <option value="${escapeHtml(ch.key)}" ${curChannelKey === ch.key ? 'selected' : ''}>${escapeHtml(ch.name)}${ch.model ? ` (${escapeHtml(ch.model)})` : ''}</option>
+          `).join('') : '<option value="">未检测到 ST-API 渠道（请先在 ST-API 中添加）</option>'}
         </select>
 
-        ${isCustomMode ? `
-          <div id="stc-custom-api-box" class="stc-card" style="margin-top:10px;">
-            <label class="stc-label" for="stc-api-url" style="margin-top:0;">接口地址（OpenAI 兼容）</label>
-            <input id="stc-api-url" class="stc-input" type="text" placeholder="https://api.openai.com/v1" value="${escapeHtml(customApi.url || '')}">
+        <div class="stc-card" style="margin-top:10px;">
+          <label class="stc-label" for="stc-api-model" style="margin-top:0;">模型（留空跟随 ST-API 渠道默认）</label>
+          <div style="display:flex; gap:6px;">
+            <input id="stc-api-model" class="stc-input" type="text" placeholder="${escapeHtml(selectedChannel?.model ? `默认：${selectedChannel.model}` : '选择或输入模型')}" value="${escapeHtml(aiCfg.model || '')}" list="stc-model-datalist" style="flex:1;">
+            <datalist id="stc-model-datalist">
+              ${modelSuggestions.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+            </datalist>
+            <button type="button" class="stc-btn stc-btn-sm" data-action="fetch-models" ${ui.fetchingModels || !selectedChannel ? 'disabled' : ''}>${ui.fetchingModels ? '拉取中' : '拉取'}</button>
+          </div>
 
-            <label class="stc-label" for="stc-api-key">API Key</label>
-            <input id="stc-api-key" class="stc-input" type="password" placeholder="sk-..." value="${escapeHtml(customApi.key || '')}">
-
-            <label class="stc-label" for="stc-api-model">模型</label>
-            <div style="display:flex; gap:6px;">
-              <input id="stc-api-model" class="stc-input" type="text" placeholder="gemini-2.5-flash / gpt-4o-mini" value="${escapeHtml(customApi.model || '')}" list="stc-model-datalist" style="flex:1;">
-              <datalist id="stc-model-datalist">
-                ${ui.fetchedModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
-              </datalist>
-              <button type="button" class="stc-btn stc-btn-sm" data-action="fetch-models" ${ui.fetchingModels ? 'disabled' : ''}>${ui.fetchingModels ? '拉取中' : '拉取'}</button>
+          <div class="stc-row" style="margin-top:6px;">
+            <div>
+              <label class="stc-label" for="stc-api-temp">温度</label>
+              <input id="stc-api-temp" class="stc-input" type="number" step="0.1" min="0" max="2" inputmode="decimal" value="${aiCfg.temperature ?? 0.8}">
             </div>
-
-            <div class="stc-row" style="margin-top:6px;">
-              <div>
-                <label class="stc-label" for="stc-api-temp">温度</label>
-                <input id="stc-api-temp" class="stc-input" type="number" step="0.1" min="0" max="2" inputmode="decimal" value="${customApi.temperature ?? 0.8}">
-              </div>
-              <div>
-                <label class="stc-label" for="stc-api-tokens">最大 Token</label>
-                <input id="stc-api-tokens" class="stc-input" type="number" min="256" max="16384" inputmode="numeric" value="${customApi.maxTokens ?? 2048}">
-              </div>
+            <div>
+              <label class="stc-label" for="stc-api-tokens">最大 Token</label>
+              <input id="stc-api-tokens" class="stc-input" type="number" min="256" max="16384" inputmode="numeric" value="${aiCfg.maxTokens ?? 2048}">
             </div>
           </div>
-        ` : ''}
+        </div>
 
         <div class="stc-row-flex" style="margin-top:10px;">
-          <button type="button" class="stc-btn stc-btn-sm" data-action="test-api" ${ui.testingApi ? 'disabled' : ''}>${ui.testingApi ? '测试中...' : '测试连通'}</button>
+          <button type="button" class="stc-btn stc-btn-sm" data-action="test-api" ${ui.testingApi || !selectedChannel ? 'disabled' : ''}>${ui.testingApi ? '测试中...' : '测试连通'}</button>
           <button type="button" class="stc-btn stc-btn-primary stc-btn-sm" data-action="save-api-inject">保存</button>
         </div>
 
@@ -1019,25 +1004,18 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
   }
 
   function readApiFormFromDom() {
-    const channelKey = root.querySelector('#stc-ai-channel')?.value || ui.selectedChannelKey || '__auto__';
-    const patch = {
+    const channelKey = root.querySelector('#stc-ai-channel')?.value ?? ui.selectedChannelKey ?? '';
+    return {
       channelKey,
+      model: root.querySelector('#stc-api-model')?.value?.trim() || '',
+      temperature: Number(root.querySelector('#stc-api-temp')?.value ?? 0.8),
+      maxTokens: Number(root.querySelector('#stc-api-tokens')?.value ?? 2048),
       context: {
         includeWorldInfo: root.querySelector('#stc-ctx-wi') ? Boolean(root.querySelector('#stc-ctx-wi').checked) : true,
         includeBaiBaiHistory: root.querySelector('#stc-ctx-bbs') ? Boolean(root.querySelector('#stc-ctx-bbs').checked) : true,
         recentFloors: Math.max(0, Math.min(50, Number(root.querySelector('#stc-ctx-floors')?.value ?? 10))),
       },
     };
-    if (channelKey === '__custom__' && root.querySelector('#stc-api-url')) {
-      patch.customApi = {
-        url: root.querySelector('#stc-api-url')?.value?.trim() || '',
-        key: root.querySelector('#stc-api-key')?.value?.trim() || '',
-        model: root.querySelector('#stc-api-model')?.value?.trim() || '',
-        temperature: Number(root.querySelector('#stc-api-temp')?.value ?? 0.8),
-        maxTokens: Number(root.querySelector('#stc-api-tokens')?.value ?? 2048),
-      };
-    }
-    return patch;
   }
 
   root.addEventListener('click', async e => {
@@ -1149,13 +1127,13 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
       if (action === 'switch-ai-tab') { ui.aiTab = actionEl.dataset.tab || 'festivals'; render(); return; }
 
       if (action === 'fetch-models') {
-        const url = root.querySelector('#stc-api-url')?.value?.trim() || '';
-        const key = root.querySelector('#stc-api-key')?.value?.trim() || '';
         await store.updateAiConfig(readApiFormFromDom());
+        const ch = aiService.resolveChannel();
+        if (!ch) { notify('error', '请先在 ST-API 中添加渠道'); return; }
         ui.fetchingModels = true;
         render();
         try {
-          ui.fetchedModels = await aiService.fetchModels(url, key);
+          ui.fetchedModels = await aiService.fetchModels(ch.url, ch.apiKey);
           notify('success', `已拉取 ${ui.fetchedModels.length} 个模型`);
         } finally {
           ui.fetchingModels = false;
@@ -1575,9 +1553,8 @@ function createCalendarPanel({ store, calendarReader, aiService, injector }) {
     const id = e.target.id;
     if (id === 'stc-ai-channel') {
       ui.selectedChannelKey = e.target.value;
-      if (e.target.value !== '__custom__') {
-        store.updateAiConfig({ channelKey: e.target.value }).catch(() => {});
-      }
+      ui.fetchedModels = [];
+      store.updateAiConfig({ channelKey: e.target.value }).catch(() => {});
       render();
       return;
     }

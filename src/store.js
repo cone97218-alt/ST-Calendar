@@ -52,16 +52,12 @@ function defaultGlobalState() {
     uiTheme: 'smart',
     customPresets: [],
     aiConfig: {
-      // '__auto__' 自动优先柏宝书/柏宝绘渠道；'__custom__' 独立副 API；'__main__' 跟随主接口；或具体渠道 key
-      channelKey: '__auto__',
-      customApi: {
-        url: '',
-        key: '',
-        model: '',
-        temperature: 0.8,
-        maxTokens: 2048,
-        stream: false,
-      },
+      // ST-API (apiVault) 渠道 ID，留空则默认取第一条可用渠道
+      channelKey: '',
+      model: '',
+      temperature: 0.8,
+      maxTokens: 2048,
+      stream: false,
       prompts: {
         festival: '',
         schedule: '',
@@ -131,10 +127,6 @@ const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
         aiConfig: {
           ...def.aiConfig,
           ...(saved.aiConfig || {}),
-          customApi: {
-            ...def.aiConfig.customApi,
-            ...(saved.aiConfig?.customApi || {}),
-          },
           prompts: {
             ...def.aiConfig.prompts,
             ...(saved.aiConfig?.prompts || {}),
@@ -220,10 +212,6 @@ const LS_GLOBAL_FALLBACK_KEY = 'st_calendar_global_fallback_v1';
       globalState.aiConfig = {
         ...globalState.aiConfig,
         ...patch,
-        customApi: {
-          ...globalState.aiConfig.customApi,
-          ...(patch.customApi || {}),
-        },
         prompts: {
           ...globalState.aiConfig.prompts,
           ...(patch.prompts || {}),
